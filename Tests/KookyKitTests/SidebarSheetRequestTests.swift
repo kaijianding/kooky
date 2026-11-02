@@ -72,10 +72,13 @@ final class SidebarSheetRequestTests: XCTestCase {
     }
 
     private func addWorktree(to store: WorkspaceStore, of source: Workspace, branch: String) -> Workspace {
-        store.addWorkspace(
-            workingDirectory: URL(fileURLWithPath: "/tmp/kooky-sheet-test-\(branch)"),
-            worktreeParent: source,
-            worktreeBranch: branch
+        guard let project = store.project(withId: source.projectId) else {
+            preconditionFailure("source workspace lost its project")
+        }
+        return store.addWorktreeWorkspace(
+            in: project,
+            path: URL(fileURLWithPath: "/tmp/kooky-sheet-test-\(branch)"),
+            branch: branch
         )
     }
 

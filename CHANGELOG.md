@@ -9,6 +9,15 @@ Notable changes per release. Tagged commits use `vX.Y.Z` shortform.
 - Fixed: closing a sheet with Esc no longer stops it from opening again. After pressing Esc on New SSH Workspace, File › New SSH Workspace stopped opening it, and the sheet could pop back up on its own when the sidebar was shown again. New Worktree and the close confirmations had the same problem, so a worktree whose confirmation you closed with Esc couldn't be closed again. Thanks @kaijianding for the report, the diagnosis and a draft fix. (#88)
 - Fixed: closing a worktree while the sidebar is hidden (with ⌘⇧W, with ⌘W on its last tab, or by exiting its last shell) now brings the sidebar back and asks for confirmation instead of doing nothing.
 
+## Unreleased
+
+- New: projects. A project is a folder. Workspaces nest under it in the sidebar, the `+` in a workspace's tab bar opens at the project folder, and `git worktree` is now a project action — a worktree becomes one more workspace under its project rather than a nested child. Add a project from the new button left of Open Recent, File → New Project…, or by adding a workspace in any folder (the folder becomes its project). Removing a project closes the workspaces it holds, asking first when work is still running.
+- Changed: removing a project asks first whenever it still holds workspaces — the sheet lists the worktree checkouts it would drop and only offers "also delete" when there are any. Only an empty project closes without asking.
+- New: SSH workspaces live in one SSH group instead of being filed under whichever local folder was active when they were created. The group's `+` opens the SSH connection sheet, and state.json files from before the group existed migrate the SSH rows into it on first launch.
+- Fixed: a collapsed project stays collapsed across sidebar hides, file-tree switches, and relaunches.
+- Changed: a project cannot be renamed — the folder's name is the project's name, so two rows can never claim the same folder.
+- Changed: Open Recent (File menu and ⌘P) is project-oriented. Picking a folder you already have shows the project it already is — unfolding it and focusing its first workspace — instead of adding a duplicate row; a new folder becomes a project with one workspace.
+
 ## v0.52.1 — 2026-11-28
 
 - Fixed: closing a sheet with Esc no longer stops it from opening again. After pressing Esc on New SSH Workspace, File › New SSH Workspace stopped opening it, and the sheet could pop back up on its own when the sidebar was shown again. New Worktree and the close confirmations had the same problem, so a worktree whose confirmation you closed with Esc couldn't be closed again. Thanks @kaijianding for the report, the diagnosis and a draft fix. (#88)
