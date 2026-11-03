@@ -2836,6 +2836,18 @@ final class WorkspaceStore {
             // labels — see `CommandMarker`.
             if let command = CommandMarker.parseTitle(title) {
                 session.lastCommandText = command
+                // A manually typed `ssh` names its destination only to the
+                // LOCAL shell, and most remote prompts report no OSC title back
+                // (stock bash sends none) — so without this the tab keeps the
+                // name of the directory the connection started from. The
+                // preexec report arrives as the command starts, i.e. before ssh
+                // takes the foreground. The drop of `terminalTitle` keeps the
+                // local shell's own OSC title from shadowing the destination;
+                // a remote that DOES report one re-fills it and wins.
+                if let destination = SSHCommandDestination.parse(command) {
+                    session.setRemoteHost(destination, source: .commandLine)
+                    session.applyTerminalTitle(nil)
+                }
                 return
             }
             // A `kooky-remote-login:*` title is an ssh-destination marker, not
@@ -2844,7 +2856,11 @@ final class WorkspaceStore {
             // below: OSC 133;D is not "ssh exited" (a remote shell's own
             // integration emits it per remote command, through the wire).
             if let host = RemoteLoginMarker.parseTitle(title) {
-                session.remoteHost = host
+                session.setRemoteHost(host, source: .wrapperMarker)
+                // The local shell's own title must not shadow the destination
+                // the tab is about to name; a remote that reports one re-fills
+                // it (and wins over the destination).
+                session.applyTerminalTitle(nil)
                 // The local preexec reported `ssh host`, but OSC 133 results
                 // arriving after this marker belong to commands inside the
                 // remote shell. Drop the local command label rather than pair
@@ -2853,7 +2869,9 @@ final class WorkspaceStore {
                 return
             }
             if RemoteLoginMarker.isLogoutTitle(title) {
-                session.remoteHost = nil
+                session.clearRemoteHost()
+                // The remote's title described a connection that is gone.
+                session.applyTerminalTitle(nil)
                 return
             }
             // Any `kooky-agent:*` title is a status marker, never a visible
@@ -2896,6 +2914,18 @@ final class WorkspaceStore {
         }
         engine.onCommandFinished = { [weak self, weak session] exit, duration in
             guard let session else { return }
+            // A manually typed `ssh` ends like any other command: the prompt
+            // returns, so `133;D` fires. Clear the destination only when the
+            // pty's foreground is no longer a remote process — a remote shell
+            // running kooky's own integration sends its `133;D` back through
+            // the connection while ssh still owns the foreground, and that must
+            // not read as "ssh exited". Wrapper-marker destinations are exempt:
+            // they describe the whole connection and the wrapper's logout
+            // marker is their one true clear signal.
+            if session.remoteHost != nil,
+               !TerminalRemoteProcessDetector.isRemoteConnection(pid: session.engine.foregroundPid) {
+                session.clearRemoteHost(ifSource: .commandLine)
+            }
             // A remote agent surfaced via an OSC marker (transientAgent) emits
             // no `ended` marker when the ssh drops abnormally (network loss,
             // killed connection), so command-finished stays its safety net.

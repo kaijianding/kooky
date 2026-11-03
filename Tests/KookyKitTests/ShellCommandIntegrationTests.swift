@@ -41,7 +41,7 @@ final class ShellCommandIntegrationTests: XCTestCase {
         engine.foregroundPid = 456
         XCTAssertNil(session.takeShellCommand(shellPID: 123))
         engine.foregroundPid = 123
-        session.remoteHost = "server"
+        session.setRemoteHost("server", source: .wrapperMarker)
         XCTAssertNil(session.takeShellCommand(shellPID: 123))
         XCTAssertFalse(session.runShellCommand("nvm use v20"))
         XCTAssertEqual(engine.sentInputs, [ShellCommandIntegration.keySequence])

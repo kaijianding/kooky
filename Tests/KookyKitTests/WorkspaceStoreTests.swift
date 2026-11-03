@@ -3476,6 +3476,51 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(engine(session).isRemoteSessionProvider?(), false)
     }
 
+    /// Typing `ssh host` in any tab has to rename that tab: kooky's ssh wrapper
+    /// is off by default, so the only signal is the preexec-reported command
+    /// line. The destination lives as long as the command's foreground does —
+    /// the prompt coming back ends it.
+    func testPreexecSshCommandNamesTheTabAndEndsWithTheCommand() {
+        let store = makeStore()
+        let ws = store.addWorkspace(workingDirectory: projectA)
+        guard let session = ws.activeSession else { return XCTFail("expected session") }
+        XCTAssertEqual(session.title, "projectA")
+
+        engine(session).emitTitle("\(CommandMarker.titlePrefix)ssh s-user@10.49.33.126")
+
+        XCTAssertEqual(session.remoteHost, "s-user@10.49.33.126")
+        XCTAssertEqual(session.title, "s-user@10.49.33.126",
+                       "the tab names the host it is connected to, not the local cwd")
+
+        // ssh exited: the prompt returns and reports the finished command.
+        // No foreground process in the test, so it cannot be a remote shell's
+        // own 133;D leaking through the connection.
+        engine(session).emitCommandFinished(exit: 255, duration: 3)
+        XCTAssertNil(session.remoteHost)
+        XCTAssertEqual(session.title, "projectA", "title falls back to the cwd once ssh is gone")
+    }
+
+    /// The destination outranks whatever title the local shell had set (the
+    /// shell re-emits paths, which the filter already maps to nil, but a
+    /// leftover program title must not win either), while a remote that reports
+    /// its own title — the carriable `user@host: dir` — still wins.
+    func testSSHDestinationOutranksTheLocalTitleButYieldsToTheRemoteOne() async throws {
+        let store = makeStore()
+        let ws = store.addWorkspace(workingDirectory: projectA)
+        guard let session = ws.activeSession else { return XCTFail("expected session") }
+
+        engine(session).emitTitle("zsh")
+        XCTAssertEqual(session.title, "zsh")
+
+        engine(session).emitTitle("\(CommandMarker.titlePrefix)ssh -p 2222 deploy@host")
+        try await Task.sleep(for: Session.terminalTitleThrottle * 2)
+        XCTAssertEqual(session.title, "deploy@host", "a local title must not shadow the destination")
+
+        engine(session).emitTitle("deploy@host: ~/src")
+        try await Task.sleep(for: Session.terminalTitleThrottle * 2)
+        XCTAssertEqual(session.title, "deploy@host: ~/src")
+    }
+
     // MARK: - Agent template refresh
 
     /// `Session.agent` is a value snapshot taken at spawn, so a Settings edit

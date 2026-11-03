@@ -55,10 +55,42 @@ final class Session: Identifiable {
     /// while the persisted launch template remains `terminal`.
     var transientAgent: AgentTemplate?
     var displayAgent: AgentTemplate { transientAgent ?? agent }
-    /// Runtime-only SSH destination (`user@host` or bare `host`) reported by
-    /// the ssh wrapper via an OSC title marker, shown in the pane status bar.
-    /// Not persisted (like `transientAgent`); cleared on command-finished.
-    var remoteHost: String?
+    /// Runtime-only SSH destination (`user@host` or bare `host`) for the
+    /// connection this tab is on right now: set by the ssh wrapper's OSC login
+    /// marker, or by the preexec-reported `ssh` command (see
+    /// `SSHCommandDestination`), and cleared when the connection ends. Names the
+    /// tab (`title`) and the pane status bar. Not persisted (like
+    /// `transientAgent`).
+    private(set) var remoteHost: String?
+
+    /// How `remoteHost` was learned. The two live on different clocks: a
+    /// wrapper marker describes the whole ssh CONNECTION (a remote shell running
+    /// kooky's integration emits `133;D` through the wire on every remote
+    /// command, so only the wrapper's logout marker may clear it), while a
+    /// command-line reading ends with the `ssh` command that named it.
+    enum RemoteHostSource {
+        case wrapperMarker
+        case commandLine
+    }
+
+    private(set) var remoteHostSource: RemoteHostSource?
+
+    func setRemoteHost(_ host: String, source: RemoteHostSource) {
+        remoteHost = host
+        remoteHostSource = source
+    }
+
+    /// Drops the destination regardless of provenance (the connection is gone).
+    func clearRemoteHost() {
+        remoteHost = nil
+        remoteHostSource = nil
+    }
+
+    /// Drops the destination only when `source` recorded it.
+    func clearRemoteHost(ifSource source: RemoteHostSource) {
+        guard remoteHostSource == source else { return }
+        clearRemoteHost()
+    }
     /// SSH destination this tab was *spawned against* — set only when kooky
     /// itself opened the connection (SSH workspace tabs), never by a manually
     /// typed `ssh`. Stable for the tab's lifetime, which makes it the paste
@@ -471,12 +503,16 @@ final class Session: Identifiable {
 
     /// Tab-pill name. Precedence: `customTitle` (manual rename) wins, then
     /// `terminalTitle` (OSC title from the running program, e.g. an `ssh`
-    /// remote), then `lastPathComponent` of the cwd (`~` for $HOME). An empty
-    /// cwd path falls back to the agent name so a degenerate URL doesn't
-    /// render as blank.
+    /// remote), then the SSH destination this session is connected to (`user@host`
+    /// from the wrapper's login marker or the preexec-reported `ssh` command —
+    /// most remote shells report no title at all, so without this a connection
+    /// is invisible in the tab), then `lastPathComponent` of the cwd (`~` for
+    /// $HOME). An empty cwd path falls back to the agent name so a degenerate
+    /// URL doesn't render as blank.
     var title: String {
         if let custom = customTitle, !custom.isEmpty { return custom }
         if let reported = terminalTitle, !reported.isEmpty { return reported }
+        if let host = remoteHost { return host }
         if currentDirectory.standardizedFileURL.path == homeDirectoryPath { return "~" }
         let last = currentDirectory.lastPathComponent
         return last.isEmpty ? displayAgent.title : last
