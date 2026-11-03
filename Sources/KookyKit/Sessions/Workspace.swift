@@ -109,6 +109,13 @@ final class Workspace: Identifiable {
     /// persistence carries the tab-less pane so it survives a relaunch.
     var outlivesItsLastTab: Bool { sshTarget != nil }
 
+    /// True for the scratch rows `WorkspaceStore.addTemporaryWorkspace` makes:
+    /// an ordinary local workspace rooted at `/tmp`, filed under the SSH group
+    /// so one-off `ssh host` work never becomes a stored remote. Derived — at
+    /// creation and at restore — from "local row owned by the SSH group", so
+    /// nothing new is persisted: the group membership is the record.
+    var isTemporaryWorkspace = false
+
     /// Single source of truth for "where this workspace lives on disk" — the
     /// project root, or the worktree directory for a worktree workspace. Same
     /// value as `workingDirectory`; kept as a named alias because the close /
@@ -134,6 +141,13 @@ final class Workspace: Identifiable {
 
     var title: String {
         if let custom = customTitle, !custom.isEmpty { return custom }
+        // A scratch row says what it is rather than mirroring whatever the
+        // shell reports: once the user runs `ssh host` by hand its OSC title
+        // would name the remote, which is exactly the "looks like a stored SSH
+        // workspace" confusion the row exists to avoid.
+        if isTemporaryWorkspace {
+            return String(localized: "Temporary workspace", bundle: .kookyResources)
+        }
         // Mirror the active tab's OSC title so an `ssh` session shows the
         // remote host in the sidebar, not the stale local directory.
         if let reported = activeSession?.terminalTitle, !reported.isEmpty { return reported }

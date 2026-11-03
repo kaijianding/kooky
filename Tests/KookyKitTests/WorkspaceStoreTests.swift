@@ -1189,6 +1189,75 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(firstPane(ws).tabs.count, 1)
     }
 
+    /// The SSH sheet's blank destination creates a temporary workspace: an
+    /// ordinary local row rooted at `/tmp`, filed in the SSH group, for one-off
+    /// `ssh host` connections that must not become stored remote rows.
+    func testTemporaryWorkspaceIsALocalRowInTheSSHGroup() {
+        let store = makeStore()
+        let first = store.addTemporaryWorkspace()
+
+        guard let group = store.projects.first(where: \.isSSHGroup) else {
+            return XCTFail("expected the SSH group")
+        }
+        XCTAssertNil(first.sshRemoteHost)
+        XCTAssertNil(first.sshPort)
+        XCTAssertEqual(first.projectId, group.id)
+        XCTAssertEqual(first.workingDirectory.path, "/tmp")
+        XCTAssertEqual(store.workspaces(in: group).map(\.id), [first.id])
+        XCTAssertEqual(
+            engine(firstPane(first).tabs[0]).startedConfigs.last?.workingDirectory,
+            "/tmp",
+            "the scratch shell starts in /tmp, not in an inherited cwd"
+        )
+
+        let second = store.addTemporaryWorkspace()
+        XCTAssertNotEqual(second.id, first.id, "more than one is allowed")
+        XCTAssertEqual(store.workspaces(in: group).map(\.id), [first.id, second.id])
+        XCTAssertEqual(store.activeWorkspaceId, second.id)
+        // The row belongs to the group, so no "/tmp" folder project appears.
+        XCTAssertFalse(store.projects.contains { $0.rootPath.path == "/tmp" })
+
+        // The row names itself instead of mirroring the `/tmp` basename.
+        let expectedTitle = String(localized: "Temporary workspace", bundle: .kookyResources)
+        XCTAssertEqual(first.title, expectedTitle)
+        // A hand-typed `ssh host` reporting its OSC title must not rename it,
+        // or the row starts reading like a stored SSH workspace.
+        firstPane(first).tabs[0].terminalTitle = "deploy@example.com"
+        XCTAssertEqual(first.title, expectedTitle)
+        // An explicit rename still wins.
+        store.renameWorkspace(first, to: "scratch")
+        XCTAssertEqual(first.title, "scratch")
+
+        // ⌘N from a scratch row stays in the group (same /tmp root) instead of
+        // minting a folder project for /tmp.
+        let third = store.addWorkspace()
+        XCTAssertEqual(third.projectId, group.id)
+        XCTAssertEqual(third.workingDirectory.path, "/tmp")
+    }
+
+    func testTemporaryWorkspaceRestoresIntoTheSSHGroup() throws {
+        let persistence = InMemoryPersistence()
+        let store = makeStore(persistence: persistence)
+        let temp = store.addTemporaryWorkspace()
+        store.flushPersistence()
+
+        guard let saved = persistence.saved else { return XCTFail("expected a save") }
+        let data = try JSONEncoder().encode(saved)
+        let restored = makeStore(initial: try JSONDecoder().decode(PersistedState.self, from: data))
+
+        guard let row = restored.workspaces.first(where: { $0.id == temp.id }) else {
+            return XCTFail("temporary row lost on restore")
+        }
+        XCTAssertNil(row.sshRemoteHost)
+        XCTAssertEqual(row.workingDirectory.path, "/tmp")
+        XCTAssertEqual(row.projectId, restored.projects.first(where: \.isSSHGroup)?.id)
+        XCTAssertEqual(
+            row.title,
+            String(localized: "Temporary workspace", bundle: .kookyResources),
+            "the derived title survives the relaunch without being stored"
+        )
+    }
+
     func testAddWorkspaceReusesTheProjectForTheSameFolder() {
         // A project IS its folder: opening the same path twice joins the
         // existing project instead of minting a duplicate section. A

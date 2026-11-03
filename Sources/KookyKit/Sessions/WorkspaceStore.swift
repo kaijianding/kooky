@@ -667,9 +667,10 @@ final class WorkspaceStore {
         } else if workingDirectory == nil,
                   active?.sshRemoteHost == nil,
                   let activeProject = active.flatMap({ self.project(withId: $0.projectId) }) {
-            // An SSH row's project is the group, which must never hold a local
-            // workspace: ⌘N there falls through to the folder it inherits from
-            // the remote's spawn directory.
+            // A remote row's project is the group, which exists to hold
+            // remote rows — but it can also hold the temporary `/tmp` rows
+            // (`addTemporaryWorkspace`), and ⌘N from one of those belongs in
+            // the same group rather than spawning a "/tmp" folder project.
             owner = activeProject
         } else {
             owner = self.project(forRoot: dir)
@@ -701,6 +702,16 @@ final class WorkspaceStore {
             noteRecentFolder(URL(fileURLWithPath: dirPath))
         }
         return workspace
+    }
+
+    /// An ordinary local workspace rooted at `/tmp`, filed in the SSH group.
+    /// It exists for "ssh into this host once": the row is a scratch terminal
+    /// to run `ssh …` in by hand, so no destination is stored and nothing in
+    /// the sidebar claims a permanent remote. More than one is normal — each
+    /// is its own shell — hence a create call rather than a singleton.
+    @discardableResult
+    func addTemporaryWorkspace() -> Workspace {
+        addWorkspace(in: sshGroupProject(), workingDirectory: URL(fileURLWithPath: "/tmp"))
     }
 
     /// Opens a folder from the recents list. A project IS its folder, so a
@@ -776,6 +787,9 @@ final class WorkspaceStore {
         let sshTarget = Self.normalizedSSHTarget(host: sshRemoteHost, port: sshPort)
         workspace.sshRemoteHost = sshTarget?.host
         workspace.sshPort = sshTarget?.port
+        // "Local row owned by the SSH group" IS the temporary workspace
+        // (`addTemporaryWorkspace`); restore re-derives it from the same rule.
+        workspace.isTemporaryWorkspace = project.isSSHGroup && workspace.sshRemoteHost == nil
         // A new workspace always comes up with exactly one tab. The spawn
         // arguments are forwarded so that tab can BE what the caller wanted
         // (see `localSpawn`) instead of a default shell the caller then has
@@ -2474,6 +2488,10 @@ final class WorkspaceStore {
                 ?? (ws.legacyWorktreeParentId == nil ? nil : spawnRoot)
             workspace.sshRemoteHost = sshTarget?.host
             workspace.sshPort = sshTarget?.port
+            // Same rule as creation: a local row that landed in the SSH group
+            // is a temporary workspace, so its title survives the relaunch
+            // without storing the label itself.
+            workspace.isTemporaryWorkspace = owner.isSSHGroup && sshHost == nil
             // Exactly one of the two colour fields is ever written, so each
             // maps to its own case. An unknown preset (a colour a newer kooky
             // added, seen by an older build) restores untagged rather than

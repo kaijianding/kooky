@@ -398,7 +398,11 @@ struct SidebarView: View {
         case .createSSHWorkspace:
             CreateSSHWorkspaceSheet(
                 create: { host, port in
-                    store.addWorkspace(sshRemoteHost: host, sshPort: port)
+                    if let host {
+                        store.addWorkspace(sshRemoteHost: host, sshPort: port)
+                    } else {
+                        store.addTemporaryWorkspace()
+                    }
                     dismissCurrentSheet()
                 },
                 dismiss: dismissCurrentSheet
@@ -588,8 +592,10 @@ struct SidebarView: View {
             isCollapsed: isCollapsed,
             canCreateWorktree: canCreateWorktree(in: project),
             onToggleCollapsed: { toggleCollapsed(project.id) },
-            // A new row in the SSH group is a new remote terminal, not a local
-            // one — the group can only hold SSH workspaces.
+            // A new row in the SSH group is a new remote terminal — or, with
+            // the sheet's destination left blank, the temporary `/tmp` scratch
+            // row. Either way it goes through the SSH sheet, not the plain
+            // local create the other projects use.
             onNewWorkspace: {
                 if project.isSSHGroup {
                     sheet = .createSSHWorkspace

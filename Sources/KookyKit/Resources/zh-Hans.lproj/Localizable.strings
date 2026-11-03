@@ -213,6 +213,8 @@
 "port" = "端口";
 "leave empty for the port ssh would pick (22, or ~/.ssh/config's Port)" = "留空则使用 ssh 默认端口（22，或 ~/.ssh/config 中的 Port）";
 "create" = "创建";
+"create-temporary-workspace" = "创建临时工作区";
+"Temporary workspace" = "临时工作区";
 "CLOSE-TAB" = "关闭标签页";
 "Close “%@”?" = "关闭“%@”？";
 "A process is still running in this tab; closing will terminate it." = "此标签页中仍有进程正在运行；关闭后该进程将被终止。";

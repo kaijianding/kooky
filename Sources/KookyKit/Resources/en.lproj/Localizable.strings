@@ -8,6 +8,8 @@
 "New workspace" = "New workspace";
 "No open tabs" = "No open tabs";
 "Press ⌘T or click + to open one." = "Press ⌘T or click + to open one.";
+"create-temporary-workspace" = "Create temporary workspace";
+"Temporary workspace" = "Temporary workspace";
 "Remove project" = "Remove project";
 "SSH workspaces" = "SSH workspaces";
 "max-tab-width" = "Max tab width";

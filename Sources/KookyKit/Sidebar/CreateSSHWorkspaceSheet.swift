@@ -5,7 +5,9 @@ import SwiftUI
 /// tokens, mono kebab-case labels, bracket buttons). Purely presentational:
 /// the parent owns workspace creation via the `create` closure.
 struct CreateSSHWorkspaceSheet: View {
-    let create: (String, Int?) -> Void
+    /// `nil` host means "temporary workspace" — a blank destination is not an
+    /// error, it is the one-off case (see `isTemporary`).
+    let create: (String?, Int?) -> Void
     let dismiss: () -> Void
 
     @State private var destination = ""
@@ -15,6 +17,12 @@ struct CreateSSHWorkspaceSheet: View {
     /// Same blank-collapses-to-nil rule the store's `normalizedSSHHost`
     /// applies at ingress, so the submit gate and the model gate can't drift.
     private var normalizedDestination: String? { normalizedTitle(destination) }
+
+    /// A blank destination creates an ordinary local workspace rooted at
+    /// `/tmp` instead of an SSH one: for "ssh into this host once" work that
+    /// should not leave a stored remote row behind. The port is irrelevant on
+    /// that path, which is why it doesn't gate the button.
+    private var isTemporary: Bool { normalizedDestination == nil }
 
     /// Blank means "let ssh decide" (`~/.ssh/config`'s `Port`, else 22) — the
     /// common case, so an empty field is not an error. Anything else has to
@@ -26,7 +34,7 @@ struct CreateSSHWorkspaceSheet: View {
         normalizedPort != nil || port.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    private var canSubmit: Bool { normalizedDestination != nil && portIsAcceptable }
+    private var canSubmit: Bool { isTemporary || portIsAcceptable }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -85,14 +93,18 @@ struct CreateSSHWorkspaceSheet: View {
                     .onSubmit(submit)
                 Text(String(localized: "leave empty for the port ssh would pick (22, or ~/.ssh/config's Port)", bundle: .kookyResources))
                     .font(Theme.mono(10.5))
-                    .foregroundStyle(portIsAcceptable ? Theme.chromeMuted.opacity(0.8) : Theme.chromeForeground)
+                    .foregroundStyle(
+                        isTemporary || portIsAcceptable
+                            ? Theme.chromeMuted.opacity(0.8)
+                            : Theme.chromeForeground
+                    )
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(spacing: 10) {
                 Spacer()
                 BracketButton("cancel") { dismiss() }
-                BracketButton("create") { submit() }
+                BracketButton(isTemporary ? "create-temporary-workspace" : "create") { submit() }
                     .disabled(!canSubmit)
                     .opacity(canSubmit ? 1 : 0.4)
             }
@@ -107,7 +119,7 @@ struct CreateSSHWorkspaceSheet: View {
     }
 
     private func submit() {
-        guard let host = normalizedDestination, portIsAcceptable else { return }
-        create(host, normalizedPort)
+        guard canSubmit else { return }
+        create(normalizedDestination, normalizedPort)
     }
 }
