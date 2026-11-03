@@ -95,13 +95,19 @@ final class Workspace: Identifiable {
     /// rather than failing the restore.
     var tag: WorkspaceTag? = nil
 
-    /// True when every pane's tab bar is empty. `Project` is what keeps an
-    /// empty workspace alive now: closing the last terminal of the last
-    /// workspace under a project leaves the project (and thus the window)
-    /// standing, ready to spawn a fresh tab.
+    /// True when every pane's tab bar is empty. Only SSH rows reach this
+    /// state by user action (see `outlivesItsLastTab`); everywhere else the
+    /// close cascades to the workspace.
     var hasNoTabs: Bool {
         root.allPanes.allSatisfy { $0.tabs.isEmpty }
     }
+
+    /// SSH workspaces outlive their last tab. The row carries the whole
+    /// connection recipe (host, port, title), which is the expensive thing to
+    /// re-enter; a local row is one ⌘T away. `closePane` reads this to keep an
+    /// emptied root pane mounted instead of closing the workspace, and
+    /// persistence carries the tab-less pane so it survives a relaunch.
+    var outlivesItsLastTab: Bool { sshTarget != nil }
 
     /// Single source of truth for "where this workspace lives on disk" — the
     /// project root, or the worktree directory for a worktree workspace. Same

@@ -274,6 +274,8 @@
 "Edit Tag…" = "编辑标签…";
 "No color" = "无颜色";
 "New tab" = "新建标签页";
+"No open tabs" = "没有打开的标签页";
+"Press ⌘T or click + to open one." = "按 ⌘T 或点击 + 新建一个。";
 "New workspace" = "新建工作区";
 "Split Right (⌘D)" = "向右拆分（⌘D）";
 "Split Down (⌘⇧D)" = "向下拆分（⌘⇧D）";

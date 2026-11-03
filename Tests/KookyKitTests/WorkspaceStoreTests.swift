@@ -1105,6 +1105,90 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertNil(store.activeWorkspaceId)
     }
 
+    /// An SSH row is a connection recipe before it is a terminal: closing its
+    /// last tab leaves the row mounted with an empty pane, so the host/port/
+    /// title never has to be typed again. Local rows keep cascading into a
+    /// workspace close (the test above).
+    func testClosingTheLastTabOfAnSSHWorkspaceKeepsTheWorkspace() {
+        let store = makeStore()
+        let ws = store.addWorkspace(workingDirectory: projectA, sshRemoteHost: "a@one", sshPort: 2222)
+        let pane = firstPane(ws)
+        let session = pane.tabs[0]
+        let before = store.workspaces.count
+
+        store.closeTab(session, in: ws)
+
+        XCTAssertEqual(store.workspaces.count, before, "the row outlives its last tab")
+        XCTAssertTrue(store.workspaces.contains { $0.id == ws.id })
+        XCTAssertEqual(store.activeWorkspaceId, ws.id, "and stays selected")
+        XCTAssertTrue(ws.hasNoTabs)
+        XCTAssertEqual(firstPane(ws).id, pane.id, "the root pane is kept, not rebuilt")
+        XCTAssertNil(firstPane(ws).activeTabId, "no pointer is left at the closed session")
+        XCTAssertEqual(engine(session).terminateCount, 1, "the shell is still torn down")
+
+        // The repair path the feature exists for: one ⌘T reconnects the row.
+        store.addTab(in: ws)
+        XCTAssertEqual(firstPane(ws).tabs.count, 1)
+        XCTAssertNotNil(ws.activeSession)
+    }
+
+    func testAnEmptySSHWorkspaceRoundTripsThroughPersistence() throws {
+        let persistence = InMemoryPersistence()
+        let store = makeStore(persistence: persistence)
+        let ws = store.addWorkspace(workingDirectory: projectA, sshRemoteHost: "a@one", sshPort: 2222)
+        store.closeTab(firstPane(ws).tabs[0], in: ws)
+        store.flushPersistence()
+
+        guard let saved = persistence.saved else { return XCTFail("expected a save") }
+        guard let persisted = saved.workspaces.first(where: { $0.id == ws.id }) else {
+            return XCTFail("an empty workspace must reach state.json")
+        }
+        guard case .pane(let persistedPane) = persisted.root.kind else {
+            return XCTFail("expected a root pane")
+        }
+        XCTAssertTrue(persistedPane.tabs.isEmpty)
+        XCTAssertNil(persistedPane.activeTabId)
+
+        // Through JSON, not just the in-memory struct: `PersistedWorkspace`
+        // has a legacy decode path for files with no `root` key, and the empty
+        // pane has to survive the encoder that actually writes state.json.
+        let data = try JSONEncoder().encode(saved)
+        let decoded = try JSONDecoder().decode(PersistedState.self, from: data)
+
+        let restored = makeStore(initial: decoded)
+        guard let row = restored.workspaces.first(where: { $0.id == ws.id }) else {
+            return XCTFail("empty row lost on restore")
+        }
+        XCTAssertEqual(row.sshRemoteHost, "a@one")
+        XCTAssertEqual(row.sshPort, 2222)
+        XCTAssertTrue(row.hasNoTabs)
+        XCTAssertNil(firstPane(row).activeTabId)
+        XCTAssertNotNil(restored.projects.first(where: \.isSSHGroup), "the SSH group row survives with it")
+    }
+
+    /// Selecting an empty SSH row must not leave the user staring at a blank
+    /// pane: activation opens a tab. The row is the active one right after its
+    /// last tab closes, so the click path that matters most is the one that
+    /// finds the row already selected.
+    func testActivatingAnEmptySSHWorkspaceOpensATab() {
+        let store = makeStore()
+        let other = store.addWorkspace(workingDirectory: projectB)
+        let ws = store.addWorkspace(workingDirectory: projectA, sshRemoteHost: "a@one")
+        store.closeTab(firstPane(ws).tabs[0], in: ws)
+        XCTAssertTrue(ws.hasNoTabs)
+        XCTAssertEqual(store.activeWorkspaceId, ws.id)
+
+        store.activateWorkspace(ws)  // click on the already-selected row
+        XCTAssertEqual(firstPane(ws).tabs.count, 1, "clicking the empty row opens a tab")
+        XCTAssertNotNil(ws.activeSession)
+
+        store.closeTab(firstPane(ws).tabs[0], in: ws)
+        store.activateWorkspace(other)
+        XCTAssertTrue(ws.hasNoTabs)
+        store.activateWorkspace(ws)  // click coming from another row
+        XCTAssertEqual(firstPane(ws).tabs.count, 1)
+    }
+
     func testAddWorkspaceReusesTheProjectForTheSameFolder() {
         // A project IS its folder: opening the same path twice joins the
         // existing project instead of minting a duplicate section. A

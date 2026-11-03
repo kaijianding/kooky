@@ -158,7 +158,7 @@ private struct PaneView: View {
                 Rectangle().fill(Theme.chromeSeparator).frame(height: 1)
                 PaneStatusBar(session: active, paneId: pane.id, workspace: workspace, store: store)
             } else {
-                Color.clear
+                EmptyPanePlaceholder()
             }
         }
         .opacity(paneOpacity)
@@ -356,6 +356,27 @@ func sessionWantsCodexUsage(_ session: Session) -> Bool {
     let agentKey = session.displayAgent.rosterId
     guard agentKey == AgentTemplate.codex.id else { return false }
     return !KookySettingsModel.shared.hiddenUsageAgents.contains(agentKey)
+}
+
+/// A pane with no tabs. Only SSH workspaces reach this state by user action:
+/// `closePane` keeps their root pane mounted rather than taking the row (and
+/// its connection recipe) down with the last tab, so this is the "row is
+/// still here, reconnect when you want" surface. Deliberately no button — the
+/// tab bar's `+` sits directly above it and ⌘T does the same thing.
+private struct EmptyPanePlaceholder: View {
+    var body: some View {
+        VStack(spacing: Theme.space2) {
+            Image(systemName: "terminal")
+                .font(.system(size: 22, weight: .light))
+            Text("No open tabs")
+                .font(Theme.mono(12, weight: .medium))
+                .foregroundStyle(Theme.chromeForeground)
+            Text("Press ⌘T or click + to open one.")
+                .font(Theme.mono(11))
+        }
+        .foregroundStyle(Theme.chromeMuted)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 }
 
 /// A borderless status-bar icon button with a quiet resting surface and a

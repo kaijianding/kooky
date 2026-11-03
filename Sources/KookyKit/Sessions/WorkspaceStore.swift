@@ -1175,12 +1175,28 @@ final class WorkspaceStore {
     func activateWorkspace(_ workspace: Workspace) {
         guard activeWorkspaceId != workspace.id else {
             startActiveSessions(in: workspace)
+            openTabIfTheRowIsEmpty(workspace)
             return
         }
         fileTreeRootOverride = nil
         activeWorkspaceId = workspace.id
         startActiveSessions(in: workspace)
+        openTabIfTheRowIsEmpty(workspace)
         scheduleSave()
+    }
+
+    /// Selecting a row kept alive without tabs (an SSH workspace that outlived
+    /// its last one — see `Workspace.outlivesItsLastTab`) would land the user
+    /// on an empty pane. Open a tab instead, with the same template ⌘T picks so
+    /// the choice follows their default agent. Also covers a click on the row
+    /// that is already active, which is exactly the state right after closing
+    /// its last tab.
+    private func openTabIfTheRowIsEmpty(_ workspace: Workspace) {
+        guard workspace.hasNoTabs else { return }
+        addTab(
+            in: workspace,
+            template: AgentTemplate.defaultLaunchTemplate(model: KookySettingsModel.shared) ?? .terminal
+        )
     }
 
     @discardableResult
@@ -1613,6 +1629,9 @@ final class WorkspaceStore {
     private func detachSession(_ session: Session, from pane: Pane, at idx: Int, in workspace: Workspace) {
         pane.tabs.remove(at: idx)
         if pane.tabs.isEmpty {
+            // Cleared before `closePane` so a kept-alive pane (SSH rows) never
+            // persists a pointer at a session that is no longer in it.
+            pane.activeTabId = nil
             closePane(pane, in: workspace)
             return
         }
@@ -2084,6 +2103,15 @@ final class WorkspaceStore {
         // same `pane.id`. Comparing ids would falsely match a leaf child whose
         // pane shares an id with the root and route through `closeWorkspace`.
         if leafNode === workspace.root {
+            // An SSH row outlives its tabs (see `Workspace.outlivesItsLastTab`):
+            // the emptied root pane stays mounted — empty tab bar, `+`, ⌘T —
+            // instead of taking the connection recipe with it.
+            if workspace.outlivesItsLastTab {
+                if workspace.activePaneId != pane.id { workspace.activePaneId = pane.id }
+                invalidateStaleFileTreeRootOverride()
+                scheduleSave()
+                return
+            }
             closeWorkspace(workspace)
             return
         }
