@@ -1,6 +1,12 @@
 import AppKit
 import Foundation
 import GhosttyKit
+import os
+
+/// Unified-log logger for config assembly diagnostics. Deliberately separate
+/// from `LibghosttyEngine`'s tab-switch logger so a config report is easy to
+/// grep on its own.
+private let configLog = Logger(subsystem: "com.iamcorey.kooky", category: "config")
 
 /// Reads `~/.kooky/settings.json` and forwards its `terminal.*` section to
 /// libghostty. JSONC-tolerant (line + block comments stripped before parse).
@@ -239,7 +245,28 @@ enum KookySettings {
         apply(parsed: parsed, to: config)
         loadGhosttyLines(extraLines, sourceName: "kooky-runtime", into: config)
         ghostty_config_finalize(config)
+        logDiagnostics(of: config)
         return config
+    }
+
+    /// Ghostty rejects a line it cannot parse (bad value, unknown key,
+    /// unreadable theme file) by recording a diagnostic and *keeping the
+    /// previous value* — the terminal just renders with whatever survived.
+    /// Nothing else in kooky ever read those diagnostics, so a dropped
+    /// `font-style` / `font-family` / `font-size` line was invisible: the font
+    /// grid was silently built from a different stack and the stale glyph
+    /// atlas then survived until the next reload. Surface every diagnostic so
+    /// a "the font suddenly looks wrong" report is one `log show` away.
+    private static func logDiagnostics(of config: ghostty_config_t) {
+        let count = ghostty_config_diagnostics_count(config)
+        guard count > 0 else { return }
+        for index in 0..<count {
+            let message = ghostty_config_get_diagnostic(config, index).message
+                .map { String(cString: $0) } ?? ""
+            configLog.error(
+                "kooky-tab CONFIG-DIAG \(index, privacy: .public)/\(count, privacy: .public) \(message, privacy: .public)"
+            )
+        }
     }
 
     /// Kooky's explicit ghostty overrides. Applied AFTER
