@@ -143,6 +143,11 @@ final class LibghosttyApp {
     }
 
     private var consoleResyncPending = false
+    /// `CGDisplayIsAsleep` as of the last wake poll. `nil` before the first
+    /// tick, so a poll that starts with the panel dark does not treat it as a
+    /// wake edge.
+    private var displayWasAsleep: Bool?
+    private var displayWakePoll: Timer?
     /// Set by any reload-glyphs request in the current notification burst and
     /// consumed by the last deferred pass, so a `didBecomeActive` that arrives
     /// before the unlock notification still gets the renderer rebuild.
@@ -189,7 +194,11 @@ final class LibghosttyApp {
     /// It costs a markDirty rebuild of every surface, so it is reserved for
     /// console transitions; a plain display-set change and an app activation
     /// only need the density pass.
-    private func scheduleConsoleResync(reloadGlyphs: Bool) {
+    private func scheduleConsoleResync(reloadGlyphs: Bool, source: String = "unspecified") {
+        // Error level on purpose: this is the only level the unified log keeps,
+        // and the whole point of the line is post-hoc forensics on a bug that
+        // needs an hour of sleep to reproduce.
+        NSLog("kooky-tab CONSOLE-RESYNC src=%@ glyphs=%@", source, reloadGlyphs ? "1" : "0")
         if reloadGlyphs {
             // Only a real console transition (lock/unlock, wake,
             // sessionDidBecomeActive) can strand a frame; a plain
@@ -217,14 +226,17 @@ final class LibghosttyApp {
                     guard let self else { return }
                     if isLast { self.consoleResyncPending = false }
                     self.resyncSurfacesAfterConsoleTransition()
-                    // The renderer rebuild has to be the LAST thing that runs:
-                    // it is what discards the stranded frame (see
-                    // `rebuildSurfacesRenderer`), and doing it before the window
-                    // has settled on its post-wake scale would strand the new
-                    // one instead.
-                    if isLast, self.consoleResyncWantsGlyphs {
-                        self.consoleResyncWantsGlyphs = false
+                    // The renderer rebuild is what actually replaces the soft
+                    // pixels: measured on the 2026-11-05 repro, the glyph pass
+                    // at unlock left the screen soft and the renderer rebuild
+                    // two seconds later cured it (the user's screenshot landed
+                    // inside that window). So every pass rebuilds, not just the
+                    // last one — the late pass still runs, and it is what
+                    // repairs a frame stranded by rebuilding too early, before
+                    // the window settled on its post-wake scale.
+                    if self.consoleResyncWantsGlyphs {
                         self.rebuildSurfacesRenderer()
+                        if isLast { self.consoleResyncWantsGlyphs = false }
                     }
                 }
             }
@@ -242,7 +254,7 @@ final class LibghosttyApp {
         let distributed = DistributedNotificationCenter.default()
         for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
             distributed.addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.scheduleConsoleResync(reloadGlyphs: true) }
+                MainActor.assumeIsolated { self?.scheduleConsoleResync(reloadGlyphs: true, source: name) }
             }
         }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -252,7 +264,9 @@ final class LibghosttyApp {
             NSWorkspace.screensDidWakeNotification,
         ] {
             workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.scheduleConsoleResync(reloadGlyphs: true) }
+                MainActor.assumeIsolated {
+                    self?.scheduleConsoleResync(reloadGlyphs: true, source: name.rawValue)
+                }
             }
         }
         NotificationCenter.default.addObserver(
@@ -260,7 +274,9 @@ final class LibghosttyApp {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleConsoleResync(reloadGlyphs: false) }
+            MainActor.assumeIsolated {
+                self?.scheduleConsoleResync(reloadGlyphs: false, source: "screenParameters")
+            }
         }
         // Coming back to kooky after an unlock is the last chance to repair a
         // frame the compositor kept: the unlock notification can fire while the
@@ -271,8 +287,42 @@ final class LibghosttyApp {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleConsoleResync(reloadGlyphs: false) }
+            MainActor.assumeIsolated {
+                self?.scheduleConsoleResync(reloadGlyphs: false, source: "didBecomeActive")
+            }
         }
+        installDisplayWakePoll()
+    }
+
+    /// A display sleep posts nothing when the display comes BACK. Measured with
+    /// a 0.25 s probe against `pmset displaysleepnow`: at sleep
+    /// `com.apple.screenIsLocked` fires and nothing else; the seconds between
+    /// `CGDisplayIsAsleep` returning 0 again and the user touching the machine
+    /// deliver no notification at all (the eventual `screenIsUnlocked` is user
+    /// activity, not the display waking). So every notification-keyed path above
+    /// repairs the screen only AFTER the user is already looking at the soft
+    /// text — the exact complaint this bug started as.
+    ///
+    /// Polling the display's own power state is the only signal left, and it is
+    /// the authoritative one: `CGDisplayIsAsleep` flips within the same frame
+    /// the panel lights up. One 0.5 s timer on the main runloop buys the wake
+    /// edge; `scheduleConsoleResync` already coalesces whatever the
+    /// notification paths add on top.
+    private func installDisplayWakePoll() {
+        guard displayWakePoll == nil else { return }
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+                let wasAsleep = self.displayWasAsleep
+                self.displayWasAsleep = asleep
+                guard wasAsleep == true, !asleep else { return }
+                self.scheduleConsoleResync(reloadGlyphs: true, source: "displayWake")
+            }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        displayWakePoll = timer
     }
 
     /// Tells the core whether kooky's ACTIVE THEME is dark — deliberately not
@@ -345,9 +395,16 @@ final class LibghosttyApp {
     /// that grid is fresh too. Both are full markDirty rebuilds of every surface,
     /// so this stays reserved for console transitions and the first launch.
     func rebuildFontGridCoalesced() {
-        guard !fontGridRebuildPending else { return }
+        guard !fontGridRebuildPending else {
+            NSLog("kooky-tab FONT-GRID skip=in-flight")
+            return
+        }
         let now = CACurrentMediaTime()
-        guard now - lastFontGridRebuild >= Self.fontGridRebuildInterval else { return }
+        guard now - lastFontGridRebuild >= Self.fontGridRebuildInterval else {
+            NSLog("kooky-tab FONT-GRID skip=throttled %.2fs", now - lastFontGridRebuild)
+            return
+        }
+        NSLog("kooky-tab FONT-GRID rebuild weight=%d", probeVariationWeight)
         fontGridRebuildPending = true
         lastFontGridRebuild = now
         let weight = probeVariationWeight
