@@ -1380,8 +1380,17 @@ final class GhosttySurfaceView: NSView {
     /// renderer rebuild discards that state.
     func rebuildRendererDiscardingFrame() {
         guard let surface else { return }
+        // A reclaimed renderer is already unrealized: there is no stranded
+        // frame to discard, and forcing the unrealize/realize transaction here
+        // would leave a hidden tab holding GPU memory again — undoing the
+        // reclaim until that tab is next hidden. `viewDidUnhide` clears the
+        // flag before it calls this, so the reveal path still rebuilds.
+        guard !rendererReclaimed else { return }
+        let start = CACurrentMediaTime()
         if ghostty_surface_rebuild_renderer(surface) {
-            kookyLog.error("kooky-tab RENDERER-REBUILD")
+            kookyLog.error(
+                "kooky-tab RENDERER-REBUILD ms=\(Int((CACurrentMediaTime() - start) * 1000), privacy: .public)"
+            )
         }
         ghostty_surface_refresh(surface)
         setNeedsRender()
