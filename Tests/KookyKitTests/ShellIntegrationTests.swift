@@ -135,7 +135,7 @@ final class ShellIntegrationTests: XCTestCase {
         XCTAssertTrue(script.contains(guardLine), "codex wrapper must pass through a pipe-driven background call")
 
         let guardIdx = script.range(of: guardLine)!.lowerBound
-        let pingIdx = script.range(of: "\"$KOOKY_HOOK_BIN\" codex running")!.lowerBound
+        let pingIdx = script.range(of: "\"$KOOKY_HOOK_BIN\" codex started")!.lowerBound
         let notifyIdx = script.range(of: "notify=")!.lowerBound
         XCTAssertLessThan(guardIdx, pingIdx, "tty guard must precede the KookyHook running ping")
         XCTAssertLessThan(guardIdx, notifyIdx, "tty guard must precede the -c notify injection")
@@ -394,7 +394,7 @@ final class ShellIntegrationTests: XCTestCase {
         let groups = try XCTUnwrap(hooks["SessionStart"] as? [[String: Any]])
         XCTAssertEqual(groups.count, 2)
         XCTAssertTrue(String(describing: groups).contains("user-hook"))
-        XCTAssertTrue(String(describing: groups).contains("droid running --hook-stdin"))
+        XCTAssertTrue(String(describing: groups).contains("droid started --hook-stdin"))
         XCTAssertTrue(KookyShellIntegration.droidSettingsPath.hasSuffix("/.factory/settings.json"))
     }
 
@@ -434,7 +434,7 @@ final class ShellIntegrationTests: XCTestCase {
         // Notification is what makes a pending tool approval show up as
         // "waiting on you" — Reasonix emits it natively for that case.
         let expected: [String: String] = [
-            "SessionStart":     "reasonix running",
+            "SessionStart":     "reasonix started",
             "UserPromptSubmit": "reasonix running",
             "Stop":             "reasonix attention",
             "StopFailure":      "reasonix attention",
@@ -521,7 +521,7 @@ final class ShellIntegrationTests: XCTestCase {
         let hooks = try XCTUnwrap(object["hooks"] as? [String: Any])
         let start = try XCTUnwrap((hooks["sessionStart"] as? [[String: Any]])?.first)
         let command = try XCTUnwrap(start["bash"] as? String)
-        XCTAssertTrue(command.contains("copilot running --hook-stdin"))
+        XCTAssertTrue(command.contains("copilot started --hook-stdin"))
         XCTAssertTrue(command.contains("KOOKY_MANAGED_HOOK=1"))
     }
 

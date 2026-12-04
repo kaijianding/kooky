@@ -467,3 +467,5 @@
 "REMOVE-PROJECT" = "移除项目";
 "removing %@" = "正在移除 %@";
 "SSH workspaces" = "SSH 工作区";
+"Working" = "运行中";
+"Waiting on you" = "等待你的输入";

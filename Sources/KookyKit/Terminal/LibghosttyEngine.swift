@@ -10,7 +10,33 @@ private let kookyLog = Logger(subsystem: "com.iamcorey.kooky", category: "tab-sw
 /// main-actor state, so it only needs the stream name to file bytes under.
 final class PTYTeeBox: @unchecked Sendable {
     let stream: String
-    init(stream: String) { self.stream = stream }
+    /// The surface view the tap reports back to. Unowned: the view holds this
+    /// box and clears the tap before releasing it, so the callback never
+    /// outlives the view.
+    unowned let owner: GhosttySurfaceView
+    let status: ProgramStatusBox
+    /// Whether the geometry logger wants a copy of the raw bytes. Read once
+    /// at install: the C callback cannot capture context of its own.
+    let recording: Bool
+    init(stream: String, owner: GhosttySurfaceView, status: ProgramStatusBox, recording: Bool) {
+        self.stream = stream
+        self.owner = owner
+        self.status = status
+        self.recording = recording
+    }
+}
+
+/// The OSC 7501 scan of one surface. The tap fires on the PTY read thread,
+/// so the scanner is only ever touched under the lock.
+final class ProgramStatusBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scanner = ProgramStatusScanner()
+
+    func feed(_ bytes: UnsafeRawBufferPointer) -> ProgramStatusScanner.Feed {
+        lock.lock()
+        defer { lock.unlock() }
+        return scanner.feed(bytes)
+    }
 }
 
 
@@ -1041,10 +1067,26 @@ final class GhosttySurfaceView: NSView {
     /// a syscall that shouldn't run on the resize path.
     private var surfaceTTY = "surface"
 
-    /// Tap on the raw PTY byte stream, installed only in the logger's `bytes`
-    /// mode. Owned here so the C callback's unretained userdata can never
-    /// dangle past `releaseSurface`.
+    /// Tap on the raw PTY byte stream. Owned here so the C callback's
+    /// unretained userdata can never dangle past `releaseSurface`.
     private var ptyTee: PTYTeeBox?
+    /// Reads OSC 7501 out of the byte stream the tap sees. The vendored
+    /// libghostty parses the sequence and drops it, so the support probe
+    /// would otherwise go unanswered and the program paints its status into
+    /// the window title instead.
+    private let programStatus = ProgramStatusBox()
+    var onProgramStatus: ((ProgramStatusReport) -> Void)?
+
+    /// Answers one support probe per `times`. Written as input bytes, not
+    /// through `sendInputBytes`: a reply is not the user starting a command,
+    /// and must not clear the tab's command-failure mark.
+    fileprivate func replyToProgramStatusQuery(times: Int) {
+        guard let surface else { return }
+        let reply = String(repeating: ProgramStatusScanner.queryReply, count: times)
+        reply.withCString { cstr in
+            ghostty_surface_text_input(surface, cstr, UInt(reply.utf8.count))
+        }
+    }
     /// Render heartbeat counters — the epoch is a wall clock, not a frame count.
     private var renderFrames = 0
     private var lastRenderHeartbeat = Date.distantPast
@@ -2874,14 +2916,34 @@ final class GhosttySurfaceView: NSView {
 
     /// Installs the raw-output tap. The C callback receives an unretained box;
     /// `releaseSurface` clears the callback before letting the box go.
+    ///
+    /// Always installed, not only while the geometry logger records bytes:
+    /// OSC 7501 rides this stream because libghostty drops it. The callback
+    /// runs on the PTY read thread, before the VT parser, so it copies what
+    /// it needs and hops to main to answer or report.
     private func installPTYTee(_ surface: ghostty_surface_t) {
-        guard geometryLog.recordsPTYBytes else { return }
-        let box = PTYTeeBox(stream: Self.ttyName(of: surface) ?? "surface")
+        let box = PTYTeeBox(
+            stream: Self.ttyName(of: surface) ?? "surface",
+            owner: self,
+            status: programStatus,
+            recording: geometryLog.recordsPTYBytes
+        )
         ptyTee = box
         ghostty_surface_set_pty_tee_cb(surface, { userdata, bytes, len in
             guard let userdata, let bytes, len > 0 else { return }
             let box = Unmanaged<PTYTeeBox>.fromOpaque(userdata).takeUnretainedValue()
-            TerminalGeometryLog.shared.appendPTYBytes(Data(bytes: bytes, count: Int(len)), stream: box.stream)
+            let raw = UnsafeRawBufferPointer(start: bytes, count: Int(len))
+            if box.recording {
+                TerminalGeometryLog.shared.appendPTYBytes(Data(raw), stream: box.stream)
+            }
+            let feed = box.status.feed(raw)
+            guard feed.queries > 0 || !feed.reports.isEmpty else { return }
+            let reports = feed.reports
+            let queries = feed.queries
+            dispatchToView(Unmanaged.passUnretained(box.owner).toOpaque()) { view in
+                if queries > 0 { view.replyToProgramStatusQuery(times: queries) }
+                for report in reports { view.onProgramStatus?(report) }
+            }
         }, Unmanaged.passUnretained(box).toOpaque())
         geometryLog.event("pty-tee", [("tty", box.stream)])
     }

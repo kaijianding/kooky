@@ -26,3 +26,5 @@
 "One image for the whole window. The sidebar and terminal both show it — Ghostty does not keep a copy per tab." = "One image for the whole window. The sidebar and terminal both show it — Ghostty does not keep a copy per tab.";
 "Choose a background image." = "Choose a background image.";
 "Window translucency — below 100% the whole terminal window becomes see-through on every macOS; liquid-glass and background-blur add frosting on top. With a background image the window stays opaque: this slider then controls how strongly the theme covers the image in the terminal." = "Window translucency — below 100% the whole terminal window becomes see-through on every macOS; liquid-glass and background-blur add frosting on top. With a background image the window stays opaque: this slider then controls how strongly the theme covers the image in the terminal.";
+"Working" = "Working";
+"Waiting on you" = "Waiting on you";

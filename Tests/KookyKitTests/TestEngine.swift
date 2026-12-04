@@ -15,6 +15,7 @@ final class TestEngine: TerminalEngine {
     func renderNowIfNeeded() {}
     var onPwdChange: ((String) -> Void)?
     var onTitleChange: ((String) -> Void)?
+    var onProgramStatus: ((ProgramStatusReport) -> Void)?
     var onFocus: (() -> Void)?
     var onCommandFinished: ((Int?, TimeInterval) -> Void)?
     var onUserInput: (() -> Void)?
