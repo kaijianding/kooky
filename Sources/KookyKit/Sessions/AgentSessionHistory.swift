@@ -100,6 +100,7 @@ enum AgentSessionScanner {
         Store(agentId: AgentTemplate.gemini.id, defaultRoot: home(".gemini/tmp"), collect: collectGemini),
         Store(agentId: AgentTemplate.droid.id, defaultRoot: home(".factory/sessions"), collect: collectDroid),
         Store(agentId: AgentTemplate.reasonix.id, defaultRoot: home(".reasonix/projects"), collect: collectReasonix),
+        Store(agentId: AgentTemplate.maki.id, defaultRoot: makiSessionsRoot, collect: collectMaki),
         // Absent by design: Amp keeps threads server-side (the local files
         // are create-time stubs with no cwd or content), and Antigravity's
         // CLI store layout is unverified — every local sample is the IDE's;

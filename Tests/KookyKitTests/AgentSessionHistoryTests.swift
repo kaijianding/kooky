@@ -246,6 +246,58 @@ final class AgentSessionScannerTests: XCTestCase {
         XCTAssertEqual(records.map(\.conversationId), ["omp-9"])
     }
 
+    // MARK: Maki
+
+    /// Maki writes one flat directory of `<id>.jsonl`: a header naming the
+    /// cwd the session started in, then `t:"msg"` records, then a `t:"meta"`
+    /// whose `title` maki fills in. A tab restored after a kooky restart
+    /// resumes by id, so the record must carry the header's id and cwd, and
+    /// the title must be the meta's — not the raw first ask.
+    func testMakiRecordReadsHeaderMetaAndFirstAsk() throws {
+        let root = tempDir.appendingPathComponent("maki/sessions")
+        let file = try writeFile("CdgGFfu3Fm1GHyA8Y74XV.jsonl", in: root, lines: [
+            #"{"t":"header","v":2,"id":"CdgGFfu3Fm1GHyA8Y74XV","model":"m","cwd":"/tmp/proj","created_at":1790150598}"#,
+            #"{"t":"msg","d":{"role":"user","content":[{"type":"text","text":"first ask\nsecond line"}]}}"#,
+            #"{"t":"msg","d":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}"#,
+            #"{"t":"meta","title":"refactor the parser","mode":"build"}"#,
+        ])
+        let records = AgentSessionScanner.collectMaki(root: root)
+        let record = try XCTUnwrap(records.first)
+        XCTAssertEqual(record.agentId, AgentTemplate.maki.id)
+        XCTAssertEqual(record.conversationId, "CdgGFfu3Fm1GHyA8Y74XV")
+        XCTAssertEqual(record.cwd.path, "/tmp/proj")
+        XCTAssertEqual(record.title, "refactor the parser")
+        XCTAssertEqual(record.createdAt, Date(timeIntervalSince1970: 1790150598))
+        XCTAssertEqual(record.sourceURL.standardizedFileURL, file.standardizedFileURL)
+    }
+
+    func testMakiRecordFallsBackToFirstAskAndDropsHeaderlessFiles() throws {
+        let root = tempDir.appendingPathComponent("maki/sessions")
+        try writeFile("CfL2GRiXH8HDxgsRUvd2R.jsonl", in: root, lines: [
+            #"{"t":"header","v":2,"id":"CfL2GRiXH8HDxgsRUvd2R","cwd":"/tmp/proj"}"#,
+            #"{"t":"msg","d":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}"#,
+            #"{"t":"msg","d":{"role":"user","content":[{"type":"text","text":"the real ask"}]}}"#,
+        ])
+        // A process killed before its first save leaves the header only.
+        try writeFile("Ch6w5DuruG5gMz6kwfqqU.jsonl", in: root, lines: [
+            #"{"t":"header","v":2,"id":"Ch6w5DuruG5gMz6kwfqqU"}"#,
+        ])
+        try writeFile("notes.txt", in: root, lines: ["not a session"])
+        let records = AgentSessionScanner.collectMaki(root: root)
+        XCTAssertEqual(records.map(\.conversationId), ["CfL2GRiXH8HDxgsRUvd2R"])
+        XCTAssertEqual(records.first?.title, "the real ask")
+    }
+
+    func testFirstMessageMakiKeepsFullMultiline() throws {
+        let root = tempDir.appendingPathComponent("maki/sessions")
+        let file = try writeFile("Chaei65V2mQ3iT84Ck4SW.jsonl", in: root, lines: [
+            #"{"t":"header","v":2,"id":"Chaei65V2mQ3iT84Ck4SW","cwd":"/tmp/proj"}"#,
+            #"{"t":"msg","d":{"role":"user","content":"multi\nline ask"}}"#,
+        ])
+        let rec = record(agentId: AgentTemplate.maki.id, sourceURL: file)
+        XCTAssertEqual(AgentSessionScanner.firstMessageText(for: rec), "multi\nline ask")
+    }
+
     // MARK: Kimi Code
 
     func testKimiRecordsReadIndexAndBlankDefaultTitles() throws {
@@ -1052,6 +1104,22 @@ final class AgentSessionResumeTests: XCTestCase {
         XCTAssertNil(store.active?.sshRemoteHost, "resumed tab must land in a local workspace")
         XCTAssertEqual(store.active?.activeSession?.id, session.id)
         XCTAssertEqual(session.resumedConversationId, record.conversationId)
+    }
+
+    func testResumeAgentSessionResumesMakiAsAConversation() throws {
+        // A History row for maki is a filename stem, not a UUID: it has to
+        // pass the same `forceResume` path as every other agent instead of
+        // being turned into a bare shell.
+        let store = makeStore(resumeSetting: true)
+        store.addWorkspace(workingDirectory: FileManager.default.temporaryDirectory)
+        let cwd = FileManager.default.temporaryDirectory
+        let record = makeRecord(agentId: AgentTemplate.maki.id, cwd: cwd)
+
+        let session = try store.resumeAgentSession(record).get()
+        XCTAssertEqual(session.agent.id, AgentTemplate.maki.id)
+        XCTAssertEqual(session.conversationId, record.conversationId)
+        XCTAssertEqual(session.resumedConversationId, record.conversationId,
+                       "a maki conversation id must reach the launch as -r <id>")
     }
 
     func testResumeAgentSessionCreatesLocalWorkspaceWhenAllAreSSH() throws {

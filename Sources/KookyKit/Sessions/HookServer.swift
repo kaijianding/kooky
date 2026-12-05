@@ -37,6 +37,19 @@ enum HookEvent: String {
         case .started: return nil
         }
     }
+
+    /// Whether taking this event's state would overwrite a dot maki's module
+    /// owns. The bracket wrapper sends `idle` on every process exit — after
+    /// each turn — so taking it would erase the `attention` its `TurnEnd` set
+    /// a moment earlier; `ended` would do the same on the way out. maki's
+    /// status file owns `idle` (see `applyMakiStatus`), the wrapper only ever
+    /// lends it `attention`.
+    var yieldsToMakiActivity: Bool {
+        switch self {
+        case .idle, .ended: return true
+        case .running, .attention, .started: return false
+        }
+    }
 }
 
 /// PreToolUse / PostToolUse phase carried on `HookMessage.toolCall`. Pre

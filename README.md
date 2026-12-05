@@ -26,7 +26,7 @@ A minimal modern terminal built for AI coding. Sidebar workspaces; horizontal / 
 
 **Tell your workspaces apart.** Right-click a workspace and give it a colour — seven presets, or **Custom Tag…** for your own colour plus a name. It shows as a stripe down the left edge of the row, in both sidebar widths, and clicking the colour it already has clears it. Tags carry into the agent panel too, so every agent in one project reads as a group in a list otherwise sorted by who needs you first (switch that off under Settings → Appearance). Hovering a workspace shows its title, any `#tag`, which agents are running, and where it lives.
 
-**One-click AI agent sessions.** Pick one from the `+` menu; the agent boots before your first prompt prints. All fifteen resume their conversation across kooky restarts using each CLI's exact session ID, so closing and reopening a tab picks up where you left off.
+**One-click AI agent sessions.** Pick one from the `+` menu; the agent boots before your first prompt prints. All sixteen resume their conversation across kooky restarts using each CLI's exact session ID, so closing and reopening a tab picks up where you left off.
 
 | Agent | Command | Waiting dot | Tool pill | Session history |
 | --- | --- | :---: | :---: | :---: |
@@ -45,6 +45,7 @@ A minimal modern terminal built for AI coding. Sidebar workspaces; horizontal / 
 | Reasonix | `reasonix` | ✓ | ✓ | ✓ |
 | Kiro CLI | `kiro-cli` | ✗ | ✗ | ✓ |
 | Droid | `droid` | ✓ | ✗ | ✓ |
+| Maki | `maki` | ✓ | ✓ | ✓ |
 
 **Waiting dot** turns amber the moment the agent stops and needs an answer, including a pending tool approval; Grok Build and Kiro CLI expose no such signal, so their dot only reports running and finished. **Tool pill** shows the tool running right now in the pane status bar. **Session history** marks the agents whose past conversations can be browsed and resumed from the agent panel's history page — see below. Hide any agent you don't use under Settings → Agents.
 

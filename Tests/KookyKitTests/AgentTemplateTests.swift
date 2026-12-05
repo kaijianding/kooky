@@ -292,6 +292,7 @@ final class AgentTemplateTests: XCTestCase {
             (.reasonix, "reasonix --resume abc-123"),
             (.kiro, "kiro-cli --resume-id abc-123"),
             (.droid, "droid --resume abc-123"),
+            (.maki, "maki -r abc-123"),
         ]
         for (template, command) in expected {
             XCTAssertEqual(
@@ -384,8 +385,10 @@ final class AgentTemplateTests: XCTestCase {
         XCTAssertTrue(AgentTemplate.pi.reportsToolCalls)
         XCTAssertTrue(AgentTemplate.ohMyPi.reportsToolCalls)
         // Reasonix feeds them through its Claude-shaped PreToolUse/PostToolUse
-        // hooks rather than an extension.
+        // hooks rather than an extension. Maki feeds them from its module's
+        // tool.*.input / tool.*.output layers.
         XCTAssertTrue(AgentTemplate.reasonix.reportsToolCalls)
+        XCTAssertTrue(AgentTemplate.maki.reportsToolCalls)
         XCTAssertFalse(AgentTemplate.terminal.reportsToolCalls)
         XCTAssertFalse(AgentTemplate.codex.reportsToolCalls)
         XCTAssertFalse(AgentTemplate.gemini.reportsToolCalls)
@@ -574,6 +577,19 @@ final class AgentTemplateTests: XCTestCase {
             let config = template.makeSessionConfig(initialPrompt: "hello")
             XCTAssertEqual(config.environment["KOOKY_AGENT"], "\(bin) -- 'hello'", "agent \(template.id)")
         }
+    }
+
+    /// Maki takes a positional prompt as the SESSION'S SYSTEM PROMPT, so an
+    /// Ask must not send one: the wrapper hands it over in KOOKY_PROMPT and
+    /// maki's runtime Lua submits it into the live REPL.
+    func testMakiWrapperMovesPositionalAndResumeFlagsOutOfMakiArgv() {
+        // makiWrapperScript's contract, exercised against the real binary
+        // shape: a positional prompt and a resume id are the two argv forms
+        // kooky's non-wrapper call sites can still produce.
+        let template = AgentTemplate.maki
+        XCTAssertEqual(template.makeSessionConfig().environment["KOOKY_AGENT"], "maki")
+        XCTAssertEqual(template.makeSessionConfig(resumeId: "Ch6w5DuruG5gMz6kwfqqU").environment["KOOKY_AGENT"],
+                       "maki -r Ch6w5DuruG5gMz6kwfqqU")
     }
 
     func testMakeSessionConfigQuotesSingleQuotesInPrompt() {

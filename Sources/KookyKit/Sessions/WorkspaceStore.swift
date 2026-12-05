@@ -432,7 +432,7 @@ final class WorkspaceStore {
     /// command there fails. `AppDelegate` decides whether to surface a system
     /// notification — only when the originating tab isn't currently visible.
     /// Tests default to a no-op.
-    private let onSessionAlert: @MainActor (UUID, SessionAlertKind) -> Void
+    let onSessionAlert: @MainActor (UUID, SessionAlertKind) -> Void
     /// Reports a user-chosen project folder for File → Open Recent / ⌘P.
     /// Defaults to a no-op like the other side-effecting callbacks
     /// (`onSessionAlert`, `moveToNewWindow`) — a write must never be the
@@ -482,6 +482,9 @@ final class WorkspaceStore {
     /// Reads Kiro's per-surface ACP recording and captures the exact id
     /// returned by `session/new`, including in the current non-hookable TUI.
     private let kiroConversationMonitor = KiroConversationMonitor()
+    /// Follows maki's per-surface report file, the one agent that cannot
+    /// report its id through a hook.
+    let makiSessionMonitor = MakiSessionMonitor()
 
     /// Snapshot of a closed tab's reopenable state. Workspace + pane IDs
     /// are best-effort routing — if either is gone by the time the user
@@ -1991,6 +1994,10 @@ final class WorkspaceStore {
         if session.activityState == .attention {
             session.activityState = .idle
         }
+        // The mark's source has to forget it too: maki's status file is a
+        // lasting value the watch polls, so clearing only the tab would have
+        // the next poll (or the next launch) put the `?` straight back.
+        makiSessionMonitor.acknowledge(sessionId: session.id)
         // `spawnsInBackground` is deliberately NOT cleared here (or anywhere):
         // activation is a model write, the offscreen mount is a NEXT-FRAME
         // view effect — an activate-then-switch-away landing inside one
@@ -2240,7 +2247,11 @@ final class WorkspaceStore {
         // SessionStart → UserPromptSubmit on Claude (and BeforeAgent on Gemini)
         // re-fires `.running` per turn; the @Observable setter notifies every
         // sidebar/tab observer even on same-value assignment, so guard.
-        if let state = event.activityState {
+        // maki has no per-turn hooks: its wrapper's exit ping and its module
+        // report the same dot, and the wrapper's `idle` would wipe the
+        // `attention` the module just set, so those events leave it alone.
+        let makiOwnsDot = session.agent.rosterId == AgentTemplate.maki.id
+        if let state = event.activityState, !(makiOwnsDot && event.yieldsToMakiActivity) {
             setActivity(state, session: session)
         }
         if session.agent.id != agentBefore { scheduleSave() }
@@ -2250,6 +2261,7 @@ final class WorkspaceStore {
         if event != .ended {
             startCodexUsageIfNeeded(for: session)
             startKiroConversationIfNeeded(for: session)
+            startMakiSessionMonitorIfNeeded(for: session)
         }
     }
 
@@ -2267,6 +2279,14 @@ final class WorkspaceStore {
     /// dedup keeps the debounce loop quiet.
     func applyConversationId(conversationId: String, sessionId: UUID) {
         guard let session = hookSession(id: sessionId) else { return }
+        applyConversationId(conversationId, to: session)
+    }
+
+    /// The write itself, for a caller that already holds the session.
+    func applyConversationId(_ conversationId: String, to session: Session) {
+        // An empty id is not an id. A hook that reports one anyway must not
+        // replace a conversation the next launch still has to resume.
+        guard !conversationId.isEmpty else { return }
         guard session.conversationId != conversationId else { return }
         session.conversationId = conversationId
         scheduleSave()
@@ -2336,7 +2356,7 @@ final class WorkspaceStore {
     /// the next launch neither relaunches nor resumes it (#70). The OSC-2
     /// marker path needs no twin: `releaseSurface` seals the byte stream
     /// before the drain starts.
-    private func hookSession(id: UUID) -> Session? {
+    func hookSession(id: UUID) -> Session? {
         isTerminated ? nil : findSession(id: id)
     }
 
@@ -2394,6 +2414,7 @@ final class WorkspaceStore {
         sessionGitWatch.removeAll()
         codexUsageMonitor.stopAll()
         kiroConversationMonitor.stopAll(removeRecords: true)
+        makiSessionMonitor.stopAll()
         fileTree.cancel()
     }
     /// Starts the active tab in every visible pane after a restored workspace
@@ -3042,6 +3063,10 @@ final class WorkspaceStore {
         }
     }
 
+    /// OSC 7501, read off the PTY byte stream. Only the root record moves the
+    /// tab: a nested one describes a single task inside a program that is
+    /// still running. maki's module owns its own dot, and a program status
+    /// arriving through the same PTY must not overwrite it.
     /// Codex's turn state, read off its OSC title. Same write as a hook event.
     /// Idle lands here too, because codex drops the marker when the turn ends
     /// and nothing else would clear the dot it raised.
@@ -3049,11 +3074,9 @@ final class WorkspaceStore {
         setActivity(state, session: session)
     }
 
-    /// OSC 7501, read off the PTY byte stream. Only the root record moves the
-    /// tab: a nested one describes a single task inside a program that is
-    /// still running.
     private func applyProgramStatus(_ report: ProgramStatusReport, session: Session) {
         guard let state = report.activityState else { return }
+        guard session.agent.rosterId != AgentTemplate.maki.id else { return }
         setActivity(state, session: session)
     }
 
@@ -3308,6 +3331,7 @@ final class WorkspaceStore {
         removeGitWatch(sessionId: session.id)
         codexUsageMonitor.stop(sessionId: session.id)
         kiroConversationMonitor.stop(sessionId: session.id, removeRecord: !keepForTransfer)
+        makiSessionMonitor.stop(sessionId: session.id, removeReport: !keepForTransfer)
         if !keepForTransfer { session.engine.terminate() }
     }
 

@@ -826,9 +826,23 @@ extension AgentSessionScanner {
             return copilotFirstPrompt(of: record.sourceURL)
         case AgentTemplate.kiro.id:
             return kiroFirstPrompt(root: record.sourceURL, conversationId: record.conversationId, cwd: record.cwd.path)
+        case AgentTemplate.maki.id:
+            return makiFirstUserText(of: record.sourceURL)
         default:
             return nil
         }
+    }
+
+    /// Maki: first `t:"msg"` record whose `d.role` is `user`.
+    private static func makiFirstUserText(of file: URL) -> String? {
+        for line in headLines(of: file) {
+            guard let object = jsonObject(line), object["t"] as? String == "msg",
+                  let body = object["d"] as? [String: Any],
+                  body["role"] as? String == "user"
+            else { continue }
+            if let text = displayableUserText(messageContent(body["content"])) { return text }
+        }
+        return nil
     }
 
     /// Claude: first non-sidechain `user` line's text block. Mirrors the

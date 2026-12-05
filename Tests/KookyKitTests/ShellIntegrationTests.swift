@@ -609,6 +609,251 @@ final class ShellIntegrationTests: XCTestCase {
         XCTAssertTrue(body.contains("args.pattern"))
     }
 
+    // MARK: Maki
+
+    /// Maki reports its session id only from Lua, and that id is what a
+    /// restored tab resumes with. Pin the contract the module and kooky share:
+    /// the tab it reports as, the verbs KookyHook files it under, and that a
+    /// missing permission can cost a signal but never the user's session.
+    func testMakiModuleReportsSessionAsItsTab() {
+        let script = KookyShellIntegration.makiModuleScript
+        XCTAssertTrue(script.contains("kooky_pending-"), "the wrapper's handoff is the only way in")
+        XCTAssertTrue(script.contains(#"local argv = { hook, "maki", kind }"#), "the surface is not an argv: KookyHook reads KOOKY_SURFACE_ID, which jobstart inherits")
+        XCTAssertFalse(script.contains(#""maki", kind, surface"#), "a surface argv shifts the conversation id off argv[3]")
+        XCTAssertTrue(script.contains(##"tell("conversation", session)"##), "the session id is what resume needs")
+        XCTAssertTrue(
+            script.contains(#"if type(id) ~= "string" or id == "" then return end"#) &&
+                script.contains(#"if kind == "conversation" then"#),
+            "conversation puts its id at argv[3], and an empty id is not sent"
+        )
+        XCTAssertTrue(script.contains(##"tell("running")"##), "a turn start drives the tab pill's spinner")
+        XCTAssertTrue(script.contains(##"tell("attention")"##), "a finished turn drives the tab pill's `?`")
+        XCTAssertTrue(script.contains(#"tell("tool""#), "a tool call reaches the pill the way Pi's extension does")
+        XCTAssertTrue(script.contains(#""Turn" .. "Start""#), "a turn names its session before it can be killed mid-way")
+        XCTAssertTrue(script.contains(#""Turn" .. "End""#), "a reply with no tool call still names its session")
+        XCTAssertTrue(script.contains("ev.data.session_id"), "the turn events carry the id a restart resumes with")
+        XCTAssertTrue(script.contains("tool.*.input"), "a mid-tool kill has already named the session")
+        XCTAssertTrue(script.contains("maki.session.prompt"), "Ask rides the live REPL, not a positional prompt")
+        XCTAssertTrue(script.contains(#"{ scope = "plugin" }"#), "jobstart outside a tool call needs the plugin scope")
+        XCTAssertTrue(script.contains("flush(report, session)"), "kooky reads the id back from its report file")
+        XCTAssertTrue(script.contains(#""Session" .. "StatusChanged""#), "maki's own status drives the tab's dot")
+        XCTAssertTrue(script.contains(#"raise_question()"#) && script.contains("flush(statusReport, \"needs_input\")"),
+                      "a question reaches the status file the monitor polls, even with no socket")
+        XCTAssertTrue(script.contains("clear_question()"), "a new turn drops the question the last one left, or the polled file keeps the `?` over a running turn")
+        XCTAssertTrue(script.contains("stop_beat()"), "a finished turn stops the running heartbeat")
+        XCTAssertTrue(
+            script.contains(#"if data.status == "idle" or data.status == "needs_input" then stop_beat() end"#),
+            "idle stops the beat under ACP, and a question stops it mid-turn or each heartbeat re-raises the notification"
+        )
+        // A question lands mid-turn, while the heartbeat is still pinging
+        // `running`. Each ping drops the `?`, and the status file — still
+        // `needs_input` — raises it again on the next poll, so one question
+        // becomes a notification every two seconds. The beat has to stop
+        // before the question is written, and it must not start again for it.
+        let statusHandler = script.components(separatedBy: #""Session" .. "StatusChanged""#).last ?? ""
+        let beatStops = statusHandler.range(of: "stop_beat()")
+        let questionRaised = statusHandler.range(of: "raise_question()")
+        if let beatStops, let questionRaised {
+            XCTAssertLessThan(beatStops.lowerBound, questionRaised.lowerBound,
+                              "the beat stops before the question is written, or one more `running` lands after it")
+        } else {
+            XCTFail("the status handler stops the beat and raises the question")
+        }
+        XCTAssertFalse(
+            statusHandler.contains("start_beat()"),
+            "a question does not start the beat the turn's end is what stops"
+        )
+        XCTAssertFalse(
+            script.contains(#"data.status == "working""#),
+            "working is never taken (it means background work, or a mailbox backlog)"
+        )
+        XCTAssertFalse(
+            script.contains(#"flush(statusReport, "idle")"#) || script.contains(#"flush(statusReport, "working")"#),
+            "the status file only ever carries a question; idle lands on the tab, not on disk"
+        )
+        XCTAssertFalse(
+            script.contains("\u{280b}") || script.contains("set_window_title(next .. \"?\""),
+            "the activity mark is kooky's, not a prefix on the title a rename would hide"
+        )
+        XCTAssertFalse(script.contains(#""pi""#), "no ping may stay attributed to another agent")
+    }
+
+    /// `kooky-hook maki conversation` reads its id from argv[3] and the surface
+    /// from the environment. Sending the surface first stored the tab's UUID
+    /// as the conversation id, and the next restart tried `maki -r <uuid>`.
+    func testMakiConversationArgvMatchesKookyHook() {
+        let script = KookyShellIntegration.makiModuleScript
+        let tell = try? XCTUnwrap(script.range(of: "local function tell("))
+        XCTAssertNotNil(tell)
+        guard let tell else { return }
+        let body = script[tell.lowerBound...].prefix(700)
+        XCTAssertTrue(body.contains("argv = { hook, \"maki\", kind }"))
+        XCTAssertTrue(body.contains("argv[#argv + 1] = id"), "the id is appended, for a conversation only")
+        XCTAssertFalse(body.contains("surface}"), "the surface must not reach the argv")
+    }
+
+    /// Both seams of a tool call reach the pill, and a background task's
+    /// receipt does not: it fires `tool.*.output` before the result, and
+    /// posting it would freeze the pill on a call that is still running.
+    func testMakiReportsToolCallsOnBothSeams() {
+        XCTAssertTrue(AgentTemplate.maki.reportsToolCalls)
+        let script = KookyShellIntegration.makiModuleScript
+        XCTAssertTrue(script.contains(#"maki.api.set_slot("tool.*.input""#), "a call's start is the pill's pre")
+        XCTAssertTrue(script.contains(#"maki.api.set_slot("tool.*.output""#), "a call's end is the pill's post")
+        XCTAssertTrue(script.contains("if not attrs.receipt then"), "a background receipt is not the end")
+        XCTAssertTrue(script.contains(#"phase == "post""#), "only a post carries ok|fail, matching KookyHook's argv")
+        XCTAssertTrue(
+            script.contains("str(\"description\")") && script.contains("named ~= str(\"command\")"),
+            "bash shows the model's short name, not the command, unless the name is blank or is the command"
+        )
+    }
+
+    /// A maki tab's dot is the module's: the wrapper sends `idle` after
+    /// every turn, so taking it here would erase the `attention` the module's
+    /// `TurnEnd` set a moment earlier. Every other agent keeps the plain
+    /// mapping.
+    @MainActor
+    func testWrapperExitDoesNotClearAMakiTabsAttention() {
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        guard let workspace = store.workspaces.first else { return XCTFail("expected a workspace") }
+        // Background: attention on the tab already open answers itself, so the
+        // wrapper's idle has nothing left to erase.
+        let tab = store.addTab(in: workspace, template: .maki, activate: false)
+        store.applyHookEvent(agent: .maki, event: .attention, sessionId: tab.id)
+        XCTAssertEqual(tab.activityState, .attention)
+
+        store.applyHookEvent(agent: .maki, event: .idle, sessionId: tab.id)
+        XCTAssertEqual(tab.activityState, .attention, "the wrapper's per-exit idle leaves a maki dot alone")
+
+        store.applyHookEvent(agent: .maki, event: .running, sessionId: tab.id)
+        XCTAssertEqual(tab.activityState, .running, "the module's running still lands")
+
+        let claude = store.addTab(in: workspace, template: .claudeCode)
+        store.applyHookEvent(agent: .claudeCode, event: .running, sessionId: claude.id)
+        store.applyHookEvent(agent: .claudeCode, event: .idle, sessionId: claude.id)
+        XCTAssertEqual(claude.activityState, .idle, "other agents keep the plain mapping")
+    }
+
+    /// The one probe that pins the bridge to the host it talks to: a maki
+    /// plugin only sees `maki.env.config_dir` / `maki.fs.read` when its
+    /// `plugin.toml` grants `fs_read`, and `jobstart` only runs outside a tool
+    /// call under the plugin scope. Both were learned by running the module in
+    /// a real maki; if a release changes either, this is where it shows.
+    func testMakiModuleUsesThePrimitivesAMakiPluginActuallyHas() {
+        let script = KookyShellIntegration.makiModuleScript
+        XCTAssertTrue(script.contains("maki.env.config_dir"))
+        XCTAssertTrue(script.contains("maki.fs.read"))
+        XCTAssertTrue(script.contains("maki.fs.write"))
+        XCTAssertFalse(script.contains("dofile("), "maki's sandbox has no dofile")
+        XCTAssertFalse(script.contains("os.getenv("), "maki's sandbox has no environment")
+        XCTAssertTrue(script.contains(#"{ scope = "plugin" }"#))
+    }
+
+    /// Installation touches two files the user owns, so the rules are pinned:
+    /// the grant lands inside `[permissions]` (never after another table,
+    /// where TOML would file it under that table), and `init.lua` keeps every
+    /// line the user wrote while gaining exactly one managed require — once,
+    /// however often the app reinstalls.
+    func testMakiInstallEditsOnlyItsOwnLines() throws {
+        // `standardizedFileURL`: `/var` is a symlink to `/private/var` on
+        // macOS, and the app canonicalizes what it reads back.
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kooky-maki-install-_\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        try FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        setenv("XDG_CONFIG_HOME", sandbox.path, 1)
+        addTeardownBlock { unsetenv("XDG_CONFIG_HOME") }
+        let config = sandbox.appendingPathComponent("maki", isDirectory: true)
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        // A global manifest that grants nothing: the user's own file.
+        let globalManifest = config.appendingPathComponent("plugin.toml")
+        let userManifest = "[permissions]\nnet = true\n"
+        try userManifest.write(to: globalManifest, atomically: true, encoding: .utf8)
+        let initURL = config.appendingPathComponent("init.lua")
+        try "require(\"mine\")\n".write(to: initURL, atomically: true, encoding: .utf8)
+
+        KookyShellIntegration.installMakiModule()
+        KookyShellIntegration.installMakiModule()
+
+        // maki resolves a plugin's grants from the folder holding the module,
+        // so the module brings its own manifest — and the user's global one
+        // is not touched at all.
+        XCTAssertEqual(try String(contentsOf: globalManifest, encoding: .utf8), userManifest)
+        let manifest = try String(contentsOfFile: KookyShellIntegration.makiPluginManifestPath, encoding: .utf8)
+        for key in ["fs_read = true", "fs_write = true", "agent = true", "run = true"] {
+            XCTAssertTrue(manifest.contains(key), "\(key) missing from the module manifest")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: KookyShellIntegration.makiModulePath))
+
+        let initText = try String(contentsOf: initURL, encoding: .utf8)
+        XCTAssertTrue(initText.hasPrefix("require(\"mine\")\n"), "the user's line comes first and is unchanged")
+        XCTAssertEqual(initText.components(separatedBy: "kooky_maki").count, 2, "exactly one loader")
+        XCTAssertEqual(
+            initText.components(separatedBy: "kooky-managed-do-not-edit: maki module").count, 2,
+            "one managed block, however many installs"
+        )
+    }
+
+    /// A restored tab gets `-r <id>` and nothing else: plain `-r` continues
+    /// that transcript in place, so the id kooky recorded keeps naming the
+    /// session. `--fork-session` would mint a new id on every launch, which
+    /// is exactly what a recorded id must not do.
+    ///
+    /// The cwd move is the other half. `pwd -P` and `cd … && pwd -P` can
+    /// disagree on a removed directory, and an early build turned that
+    /// disagreement into `cd "" || exit 1` — which dropped the resume entirely.
+    func testMakiWrapperResumesInPlaceAndSurvivesACwdFailure() {
+        let script = KookyShellIntegration.makiWrapperScript
+        XCTAssertTrue(script.contains(#"_kooky_argv+=("-r" "${_kooky_resume}")"#))
+        XCTAssertFalse(script.contains("_kooky_argv+=(\"-r\" \"${_kooky_resume}\" \"--fork-session\")"),
+                       "plain -r continues the same session")
+        XCTAssertTrue(script.contains(#""${_kooky_launch}" != *" ${_kooky_resume} "*"#),
+                      "a caller-supplied -r must not be duplicated")
+        XCTAssertTrue(script.contains(#"cd "${_kooky_cwd}" || true"#), "a failed cwd move must not kill the launch")
+        XCTAssertFalse(script.contains(#"cd "${_kooky_cwd}" || exit 1"#), "a failed cwd move must not abort the launch")
+        XCTAssertTrue(script.contains(#""$KOOKY_HOOK_BIN" maki conversation "${_kooky_resume}""#),
+                      "the id is recorded at launch, before any tool call")
+        XCTAssertTrue(script.contains(#""$KOOKY_HOOK_BIN" maki started"#),
+                      "a hand-typed maki -r must promote a shell tab back to maki")
+        XCTAssertFalse(script.contains(#""$KOOKY_HOOK_BIN" maki running"#),
+                       "a restored session is idle; running would spin the dot")
+        XCTAssertFalse(script.contains(#""$KOOKY_HOOK_BIN" maki conversation 2>/dev/null"#),
+                       "a missing transcript starts fresh; it does not send an empty conversation id")
+    }
+
+    /// The launch handoff is three plain lines — surface id, hook path, report
+    /// path — the shape `kooky_maki.lua` reads with `maki.fs.read`. The report
+    /// path rides the handoff because maki may not be allowed to write under
+    /// its own config dir, and a lost report is a lost resume.
+    func testMakiPendingScriptCarriesTheReportPath() {
+        let text = KookyShellIntegration.makiPendingScript(
+            surfaceId: "8E3F0F5E", hookBin: "/opt/a b/hook", reportPath: "/k/maki/8E3F0F5E"
+        )
+        XCTAssertEqual(text, "8E3F0F5E\n/opt/a b/hook\n/k/maki/8E3F0F5E\n")
+    }
+
+    /// The wrapper is written to disk as-is. A doubled percent is what bash
+    /// prints back as the literal "%s", so the module would ping a hook path
+    /// that does not exist and the new session's id would never be recorded.
+    func testMakiWrapperPrintsTheHandoffVerbatim() {
+        let script = KookyShellIntegration.makiWrapperScript
+        XCTAssertTrue(script.contains(#"_kooky_pending="${_kooky_cfg}/kooky_pending-${KOOKY_SURFACE_ID}.txt""#))
+        XCTAssertTrue(script.contains(#"echo "$KOOKY_SURFACE_ID" > "${_kooky_pending}""#))
+        XCTAssertTrue(script.contains(#"echo "$KOOKY_HOOK_BIN" >> "${_kooky_pending}""#))
+        XCTAssertTrue(script.contains(#"echo "${_kooky_reports}/${KOOKY_SURFACE_ID}" >> "${_kooky_pending}""#))
+        XCTAssertFalse(script.contains("kooky_pending.txt"), "a shared handoff file is what two tabs overwrite")
+        XCTAssertFalse(script.contains("printf '%%s"), "a doubled percent lands in the file as the text %s")
+        XCTAssertTrue(script.contains(#"echo "titles" >> "${_kooky_pending}""#),
+                      "the module only owns the terminal title for a tab kooky launched")
+    }
+
     func testPiStyleExtensionRoutesEveryPingToItsOwnSlug() {
         // Oh My Pi is a fork of Pi, so both agents share one extension script
         // with the slug substituted in. Every KookyHook argv the script emits
@@ -1444,4 +1689,87 @@ private struct ShimFixture {
 /// only spelling ssh/scp honour for a port (they reject a glued `-p2222`).
 private func hasAdjacentPair(_ arguments: [String], _ flag: String, _ value: String) -> Bool {
     zip(arguments, arguments.dropFirst()).contains { $0 == flag && $1 == value }
+}
+
+/// The installed pieces must survive the user's own `init.lua` edits around
+/// them: one loader, the user's lines untouched and in order.
+@MainActor
+final class MakiInitRepairTests: XCTestCase {
+    func testInstallLeavesExactlyOneLoaderAfterRepeatedLaunches() throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kooky-maki-repair-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        try FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        setenv("XDG_CONFIG_HOME", sandbox.path, 1)
+        addTeardownBlock { unsetenv("XDG_CONFIG_HOME") }
+        let config = sandbox.appendingPathComponent("maki", isDirectory: true)
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        let initURL = config.appendingPathComponent("init.lua")
+        let userLines = "require(\"stats\")\nrequire(\"room\")"
+        try (userLines + "\n" + String(repeating: "pcall(require, \"kooky_maki\")\n", count: 3))
+            .write(to: initURL, atomically: true, encoding: .utf8)
+
+        for _ in 0..<3 { KookyShellIntegration.installMakiModule() }
+
+        let text = try String(contentsOf: initURL, encoding: .utf8)
+        XCTAssertEqual(text.components(separatedBy: "kooky_maki").count, 2, "one loader, however many launches")
+        XCTAssertTrue(text.hasPrefix(userLines + "\n"), "the user's lines stay in place")
+    }
+}
+
+/// A session another maki holds (an editor's ACP run, say) cannot be resumed:
+/// maki refuses a second writer instead of serialising. The wrapper says so
+/// and opens a NEW conversation instead — it must never pass the busy id
+/// through, or maki's own refusal would end in a blank tab with no reason.
+@MainActor
+final class MakiBusySessionTests: XCTestCase {
+    func testWrapperSaysWhyAndStartsANewSession() throws {
+        let script = KookyShellIntegration.makiWrapperScript
+        XCTAssertTrue(script.contains(#"/locks/${_kooky_resume}"#), "maki's claim file is the signal")
+        XCTAssertTrue(script.contains("flock(STDIN, 2 | 4)"), "a held flock is the busy state")
+        XCTAssertTrue(script.contains("is locked by another process"), "the user is told why")
+        XCTAssertTrue(script.contains(#""$KOOKY_HOOK_BIN" maki ended"#), "the tab's dot stops")
+        XCTAssertTrue(script.contains("_kooky_argv=()"), "the busy id is dropped, so no blank tab")
+        XCTAssertFalse(script.contains(#"|| _kooky_resume="""#), "a busy session must never be dropped")
+        // A missing transcript is cleared once, before the lock check. The busy
+        // branch drops the launch's argv instead: dropping `_kooky_resume`
+        // there would leave the id in place for the resume append below.
+        let busy = script.range(of: "is locked by another process")!
+        XCTAssertFalse(script[busy.upperBound...].contains(#"_kooky_resume="""#),
+                       "the busy branch never clears the id")
+    }
+
+    func testPerlProbeAgreesWithTheLock() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kooky-maki-lock-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lock = dir.appendingPathComponent("session")
+        FileManager.default.createFile(atPath: lock.path, contents: nil)
+        let probe = "exit 0 if flock(STDIN, 2 | 4); exit 1"
+
+        // Free: the probe can take it.
+        let free = Process()
+        free.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        free.arguments = ["-e", probe]
+        free.standardInput = FileHandle(forReadingAtPath: lock.path)
+        XCTAssertNoThrow(try free.run())
+        free.waitUntilExit()
+        XCTAssertEqual(free.terminationStatus, 0, "an unheld claim is resumable")
+
+        // Held by a real flock: the probe must fail and leave the resume out.
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        holder.arguments = ["-e", "open(my $fh, '<', $ARGV[0]) or exit 2; flock($fh, 2) or exit 3; sleep 2", lock.path]
+        XCTAssertNoThrow(try holder.run())
+        let busy = Process()
+        busy.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        busy.arguments = ["-e", probe]
+        busy.standardInput = FileHandle(forReadingAtPath: lock.path)
+        XCTAssertNoThrow(try busy.run())
+        busy.waitUntilExit()
+        holder.terminate()
+        XCTAssertEqual(busy.terminationStatus, 1, "a held claim must not be resumed")
+    }
 }

@@ -19,3 +19,56 @@ final class ShellCommandProtocolTests: XCTestCase {
         XCTAssertEqual(decoded.shellPID, 123)
     }
 }
+
+final class MakiSessionProtocolTests: XCTestCase {
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kooky-maki-sessions-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    @discardableResult
+    private func writeSession(_ id: String, cwd: String, in dir: URL, mtime: Date? = nil) throws -> URL {
+        let url = dir.appendingPathComponent("\(id).jsonl")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let header = #"{"t":"header","v":2,"id":"\#(id)","cwd":"\#(cwd)","created_at":1}"#
+        try (header + "\n").write(to: url, atomically: true, encoding: .utf8)
+        if let mtime { try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path) }
+        return url
+    }
+
+    /// A restored tab relaunches with the id kooky recorded, from whatever cwd
+    /// the tab is in now — the wrapper needs the directory the session STARTED
+    /// in, because that is what maki's `-r <id>` resolves against.
+    func testLookupFindsTheDirectoryASessionStartedIn() throws {
+        let dir = tempDir.appendingPathComponent("sessions")
+        try writeSession("CdgGFfu3Fm1GHyA8Y74XV", cwd: "/tmp/proj", in: dir)
+        let lookup = MakiSessionLookup(sessionDirs: [dir.path])
+        XCTAssertEqual(lookup.cwd(for: "CdgGFfu3Fm1GHyA8Y74XV", in: "/tmp/elsewhere"), "/tmp/proj")
+    }
+
+    func testLookupFallsBackToRequestedCwdForUnknownId() throws {
+        let dir = tempDir.appendingPathComponent("sessions")
+        try writeSession("CdgGFfu3Fm1GHyA8Y74XV", cwd: "/tmp/proj", in: dir)
+        let lookup = MakiSessionLookup(sessionDirs: [dir.path])
+        XCTAssertEqual(lookup.cwd(for: "Unrecorded1", in: "/tmp/fresh"), "/tmp/fresh")
+        // An id that is not a filename shape is never opened.
+        XCTAssertEqual(lookup.cwd(for: "../../etc/passwd", in: "/tmp/fresh"), "/tmp/fresh")
+    }
+
+    func testStandardLookupHonoursMakiStateDir() {
+        let lookup = MakiSessionLookup.standard(environment: ["MAKI_STATE_DIR": "/tmp/maki-state"])
+        XCTAssertEqual(lookup.sessionDirs.first, "/tmp/maki-state/sessions")
+        XCTAssertEqual(
+            MakiSessionLookup.standard(environment: [:]).sessionDirs,
+            [NSHomeDirectory() + "/.local/state/maki/sessions"]
+        )
+    }
+
+}

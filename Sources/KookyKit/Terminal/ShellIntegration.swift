@@ -755,6 +755,7 @@ enum KookyShellIntegration {
         writeWrapper(name: "kimi", script: bracketWrapperScript(slug: "kimi"))
         writeWrapper(name: "pi", script: bracketWrapperScript(slug: "pi"))
         writeWrapper(name: "omp", script: bracketWrapperScript(slug: "omp"))
+        writeWrapper(name: "maki", script: makiWrapperScript)
         writeWrapper(name: "reasonix", script: bracketWrapperScript(slug: "reasonix"))
         writeWrapper(name: "kiro-cli", script: kiroWrapperScript)
         writeWrapper(name: "droid", script: bracketWrapperScript(slug: "droid"))
@@ -776,6 +777,7 @@ enum KookyShellIntegration {
         installKimiHooksIfPresent(hookCmd: hookCmd)
         installAmpPluginIfPresent()
         writeManagedFile(at: opencodePluginPath, contents: opencodePluginScript)
+        installMakiModule()
         installPiStyleExtensionIfPresent(home: ".pi", slug: "pi")
         installPiStyleExtensionIfPresent(home: ".omp", slug: "omp")
         installFishVendorConf()
@@ -1466,7 +1468,7 @@ enum KookyShellIntegration {
     /// (currently the OpenCode plugin). `writeManagedFile` reads existing
     /// files and refuses to overwrite anything that doesn't carry this tag —
     /// so a user's same-named plugin stays untouched on upgrade.
-    private static let managedFileMarker = "kooky-managed-do-not-edit"
+    static let managedFileMarker = "kooky-managed-do-not-edit"
 
     private static func writeJSON(at path: String, object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
@@ -1482,7 +1484,7 @@ enum KookyShellIntegration {
     /// either the path is unused or the existing content carries our marker.
     /// A user-owned file with the same name is left alone — better to skip a
     /// feature than nuke their plugin.
-    private static func writeManagedFile(at path: String, contents: String) {
+    static func writeManagedFile(at path: String, contents: String) {
         let url = URL(fileURLWithPath: path)
         if let existing = try? String(contentsOf: url, encoding: .utf8) {
             if !existing.contains(managedFileMarker) { return }
@@ -1530,7 +1532,7 @@ enum KookyShellIntegration {
     /// agent's stdout is a pipe. `2>/dev/null` comes *before* `> /dev/tty` so a
     /// missing controlling tty (`/dev/tty` won't open) has its redirection error
     /// already silenced instead of leaking onto the caller's stderr.
-    private static func agentMarkerCommand(slug: String, event: HookEvent) -> String {
+    static func agentMarkerCommand(slug: String, event: HookEvent) -> String {
         "[[ -n \"$KOOKY_AGENT_MARKERS\" ]] && printf '\\033]2;\(AgentStatusMarker.title(slug: slug, event: event))\\a' 2>/dev/null > /dev/tty"
     }
 
@@ -1546,7 +1548,7 @@ enum KookyShellIntegration {
     /// `unshimmed_path` for `selfUpdatePathGuard`), abort if missing. Walks
     /// PATH by slicing at each `:` rather than IFS splitting, which drops
     /// empty entries — the current dir — that the shim-free PATH must keep.
-    private static func wrapperPreamble(binary: String) -> String {
+    static func wrapperPreamble(binary: String) -> String {
         """
         #!/usr/bin/env bash
         self_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -1609,7 +1611,7 @@ enum KookyShellIntegration {
     /// any exec-safety check — antigravity must reject the IDE-launcher shim
     /// first, else a background `agy` reopens the GUI. The update guard runs
     /// first so a non-tty `update` is covered too.
-    private static let agentEntryGuards = selfUpdatePathGuard + "\n\n" + ttyPassthroughGuard
+    static let agentEntryGuards = selfUpdatePathGuard + "\n\n" + ttyPassthroughGuard
 
     /// Inside a kooky session ($KOOKY_SURFACE_ID set), injects --settings so
     /// Claude Code's hooks report state back to the app via the bundled

@@ -736,9 +736,42 @@ extension AgentTemplate {
         resumeStrategy: .arguments(["--resume"])
     )
 
-    /// The 16 templates shipped with kooky. User-defined custom agents are
+    /// Maki — a Rust/ratatui coding agent; `maki -r <session_id>` continues
+    /// that transcript in place, which is what a restored tab wants: the id
+    /// kooky recorded keeps naming the same session.
+    ///
+    /// Maki is the one builtin with no hook channel: its Lua sandbox has no
+    /// `os.getenv`, no exit hook, and loads no chunk from a file, so kooky
+    /// installs a module plus its `plugin.toml` under `~/.config/maki`
+    /// (`KookyShellIntegration.installMakiModule`) whose `tool.*.input` layer
+    /// and `TurnEnd` hook write the session id to a report file, which the
+    /// store reads back. A restored tab relaunches with `-r <id>`, the same
+    /// strategy every agent with a resume flag uses.
+    /// The same layers feed the tool-call pill: `tool.*.input` sees a call
+    /// start with its args, `tool.*.output` sees it end. A background task's
+    /// receipt fires output before the result, so that one is not a post.
+    ///
+    /// `-p`/`--print` is the non-interactive single-shot and a positional
+    /// prompt becomes the session's system prompt, so Ask rides
+    /// `KOOKY_PROMPT` instead (submitted by the installed module). The id is
+    /// the session filename stem (`CdgGFfu3Fm1GHyA8Y74XV`), letters and
+    /// digits only, which also passes the deep link's id grammar. The brand
+    /// mark is a full-color tile like codex / amp, so it is not in
+    /// `AgentIcon.monochromeAssets`.
+    static let maki = AgentTemplate(
+        id: "maki",
+        title: "Maki",
+        symbol: "terminal.fill",
+        iconAsset: "maki",
+        tintHex: "3FB57A",
+        initialCommand: "maki",
+        resumeStrategy: .arguments(["-r"]),
+        reportsToolCalls: true
+    )
+
+    /// The 17 templates shipped with kooky. User-defined custom agents are
     /// merged on top via `all` at runtime.
-    static let builtin: [AgentTemplate] = [.terminal, .claudeCode, .codex, .gemini, .opencode, .amp, .cursor, .copilot, .grok, .antigravity, .kimi, .pi, .ohMyPi, .reasonix, .kiro, .droid]
+    static let builtin: [AgentTemplate] = [.terminal, .claudeCode, .codex, .gemini, .opencode, .amp, .cursor, .copilot, .grok, .antigravity, .kimi, .pi, .ohMyPi, .reasonix, .kiro, .droid, .maki]
 
     /// Builtin lookup by id — session-history resume, filter chips, and row
     /// icons all resolve records back to a template through this.

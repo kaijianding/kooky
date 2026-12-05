@@ -2728,6 +2728,21 @@ final class WorkspaceStoreTests: XCTestCase {
         engine.onProgramStatus?(ProgramStatusReport(state: .idle, id: nil))
         XCTAssertEqual(tab.activityState, .idle)
     }
+
+    func testProgramStatusLeavesAMakiTabAlone() {
+        // maki's module owns its dot. A program status arriving through the
+        // same PTY — maki's own TUI, or anything it runs — must not overwrite
+        // the `attention` its turn end just set.
+        let store = makeStore()
+        let ws = store.addWorkspace(workingDirectory: projectA)
+        let tab = store.addTab(in: ws, template: .maki)
+        tab.activityState = .attention
+        let engine = tab.engine as! TestEngine
+
+        engine.onProgramStatus?(ProgramStatusReport(state: .idle, id: nil))
+        XCTAssertEqual(tab.activityState, .attention)
+    }
+
     func testTurnEndingOnTheOpenTabRaisesNoQuestion() {
         // The `?` pulls the user over to a tab. A turn that ends in the tab
         // they are already looking at has nobody to pull, so it settles to
@@ -2765,6 +2780,86 @@ final class WorkspaceStoreTests: XCTestCase {
         tab.activityState = .running
         store.activateTab(tab, in: ws)
         XCTAssertEqual(tab.activityState, .running)
+    }
+
+    func testActivateTabClearsTheMakiStatusFile() throws {
+        // maki's status file is a lasting value, not an event: left at
+        // `needs_input`, the next poll re-raises the `?` on the tab the user
+        // just looked at — and again after every restart. Acknowledging has
+        // to reach that file or the mark never really goes away.
+        let store = makeStore()
+        let ws = store.addWorkspace(workingDirectory: projectA)
+        // Background: a question on the tab already open answers itself
+        // inside `applyMakiStatus`, so this tab has to be the other one for
+        // the poll to raise a mark that activating then clears.
+        let tab = store.addTab(in: ws, template: .maki, activate: false)
+        let reportPath = KookyShellIntegration.makiReportPath(forSurfaceId: tab.id.uuidString)
+        let statePath = MakiSessionReport.statePath(forReportPath: reportPath)
+        try FileManager.default.createDirectory(
+            atPath: (reportPath as NSString).deletingLastPathComponent,
+            withIntermediateDirectories: true
+        )
+        try "needs_input\n".write(toFile: statePath, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: statePath) }
+
+        store.startMakiSessionMonitorIfNeeded(for: tab)
+        store.makiSessionMonitor.poll(
+            sessionId: tab.id,
+            updateId: { _ in },
+            updateStatus: { store.applyMakiStatus($0, sessionId: tab.id) }
+        )
+        XCTAssertEqual(tab.activityState, .attention)
+
+        store.activateTab(tab, in: ws)
+        XCTAssertEqual(tab.activityState, .idle)
+        XCTAssertEqual(
+            MakiSessionReport.readStatus(at: URL(fileURLWithPath: statePath)).map(\.rawValue), "idle",
+            "the file the watch polls no longer asks"
+        )
+    }
+
+    func testMakiQuestionOnTheOpenTabAnswersItself() throws {
+        // The `?` pulls the user to a tab they are not looking at. A maki turn
+        // that ends on the tab already open has nobody to pull, so it settles
+        // to idle — and rewrites the status file, which the watch would
+        // otherwise re-read as `needs_input` and raise the mark again.
+        let store = makeStore()
+        let ws = store.addWorkspace(workingDirectory: projectA)
+        let open = store.addTab(in: ws, template: .maki)
+        let reportPath = KookyShellIntegration.makiReportPath(forSurfaceId: open.id.uuidString)
+        let statePath = MakiSessionReport.statePath(forReportPath: reportPath)
+        try FileManager.default.createDirectory(
+            atPath: (reportPath as NSString).deletingLastPathComponent,
+            withIntermediateDirectories: true
+        )
+        try "needs_input\n".write(toFile: statePath, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: statePath) }
+
+        store.startMakiSessionMonitorIfNeeded(for: open)
+        store.makiSessionMonitor.poll(
+            sessionId: open.id,
+            updateId: { _ in },
+            updateStatus: { store.applyMakiStatus($0, sessionId: open.id) }
+        )
+        XCTAssertEqual(open.activityState, .idle, "a maki turn ending on the open tab raises no `?`")
+        XCTAssertEqual(
+            MakiSessionReport.readStatus(at: URL(fileURLWithPath: statePath)).map(\.rawValue), "idle",
+            "the file is rewritten, or the next poll raises the mark again"
+        )
+
+        // The same report on a tab the user is not looking at still marks it.
+        let background = store.addTab(in: ws, template: .maki, activate: false)
+        let backgroundReport = KookyShellIntegration.makiReportPath(forSurfaceId: background.id.uuidString)
+        let backgroundState = MakiSessionReport.statePath(forReportPath: backgroundReport)
+        try "needs_input\n".write(toFile: backgroundState, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: backgroundState) }
+        store.startMakiSessionMonitorIfNeeded(for: background)
+        store.makiSessionMonitor.poll(
+            sessionId: background.id,
+            updateId: { _ in },
+            updateStatus: { store.applyMakiStatus($0, sessionId: background.id) }
+        )
+        XCTAssertEqual(background.activityState, .attention)
     }
 
     // Zoom's SIGWINCH suspension moved out of `toggleZoom` into the AppKit
@@ -4322,5 +4417,266 @@ extension WorkspaceStoreTests {
 
         store.discardSeedTab(keeping: wanted)
         XCTAssertEqual(store.canReopenClosedTab, reopenableBefore)
+    }
+}
+
+/// Restoring a maki tab reopens the conversation it names.
+@MainActor
+final class MakiConversationOwnerTests: XCTestCase {
+    func testRestoreReopensConversationAsItsOwner() throws {
+        let tabId = UUID()
+        let paneId = UUID()
+        let workspaceId = UUID()
+        let initial = PersistedState(
+            workspaces: [
+                PersistedWorkspace(
+                    id: workspaceId,
+                    workingDirectoryPath: "/tmp/projectA",
+                    root: PersistedPaneNode(
+                        id: paneId,
+                        kind: .pane(PersistedPane(
+                            id: paneId,
+                            tabs: [PersistedTab(
+                                id: tabId,
+                                agentId: "maki",
+                                currentDirectoryPath: "/tmp/projectA",
+                                conversationId: "ChaeS2NYBF8jJtU5SYA5g"
+                            )],
+                            activeTabId: tabId
+                        ))
+                    ),
+                    activePaneId: paneId
+                )
+            ],
+            activeWorkspaceId: workspaceId
+        )
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(initial: initial),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        let tab = try XCTUnwrap(store.workspaces.first?.root.allPanes.first?.tabs.first)
+        XCTAssertEqual(tab.agent.id, AgentTemplate.maki.id)
+        XCTAssertEqual(tab.conversationId, "ChaeS2NYBF8jJtU5SYA5g")
+        XCTAssertEqual(tab.resumedConversationId, "ChaeS2NYBF8jJtU5SYA5g",
+                       "restore must actually pass the id to the launch")
+    }
+
+    func testShellTabWithoutConversationStaysAShell() throws {
+        let paneId = UUID()
+        let tabId = UUID()
+        let workspaceId = UUID()
+        let initial = PersistedState(
+            workspaces: [
+                PersistedWorkspace(
+                    id: workspaceId,
+                    workingDirectoryPath: "/tmp/projectA",
+                    root: PersistedPaneNode(
+                        id: paneId,
+                        kind: .pane(PersistedPane(
+                            id: paneId,
+                            tabs: [PersistedTab(id: tabId, agentId: "terminal", currentDirectoryPath: "/tmp/projectA")],
+                            activeTabId: tabId
+                        ))
+                    ),
+                    activePaneId: paneId
+                )
+            ],
+            activeWorkspaceId: workspaceId
+        )
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(initial: initial),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        let tab = try XCTUnwrap(store.workspaces.first?.root.allPanes.first?.tabs.first)
+        XCTAssertTrue(tab.agent.isShell, "a plain Terminal keeps restoring as a shell")
+    }
+}
+
+@MainActor
+final class MakiSessionRecordingTests: XCTestCase {
+    /// A maki tab's session id reaches the tab from the plugin's report file —
+    /// that is what survives a kooky restart — and the store only takes the
+    /// id for a tab that is actually running maki.
+    func testMakiReportRecordsTheTabsConversation() throws {
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        guard let workspace = store.workspaces.first else { return XCTFail("expected a workspace") }
+        let tab = store.addTab(in: workspace, template: .maki)
+        let reportPath = KookyShellIntegration.makiReportPath(forSurfaceId: tab.id.uuidString)
+        try FileManager.default.createDirectory(
+            atPath: (reportPath as NSString).deletingLastPathComponent,
+            withIntermediateDirectories: true
+        )
+        try "ChamVSt5dK8K48Teg6DtW\n"
+            .write(toFile: reportPath, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: reportPath) }
+
+        store.startMakiSessionMonitorIfNeeded(for: tab)
+        guard let path = store.makiSessionMonitor.reportPath(sessionId: tab.id),
+              let id = MakiSessionReport.readSession(at: URL(fileURLWithPath: path))
+        else { return XCTFail("maki tab has no watch reading the report") }
+        store.applyConversationId(id, to: tab)
+
+        XCTAssertEqual(tab.conversationId, "ChamVSt5dK8K48Teg6DtW",
+                       "the id the plugin reported is what a restart resumes with")
+    }
+
+    /// Maki's status file is the only thing that moves a maki tab's dot: no
+    /// hook reports for it, and the module rewrites `<status>` in maki's own
+    /// words. Only the closed set it defines may land.
+    func testMakiStatusFileDrivesTheTabsActivity() throws {
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        guard let workspace = store.workspaces.first else { return XCTFail("expected a workspace") }
+        // Background: a question on the tab already open answers itself, and
+        // this test is about the file moving the dot, not about that.
+        let tab = store.addTab(in: workspace, template: .maki, activate: false)
+        let reportPath = KookyShellIntegration.makiReportPath(forSurfaceId: tab.id.uuidString)
+        let statePath = MakiSessionReport.statePath(forReportPath: reportPath)
+        try FileManager.default.createDirectory(
+            atPath: (reportPath as NSString).deletingLastPathComponent,
+            withIntermediateDirectories: true
+        )
+        try "ChamVSt5dK8K48Teg6DtW\n".write(toFile: reportPath, atomically: true, encoding: .utf8)
+        defer {
+            try? FileManager.default.removeItem(atPath: reportPath)
+            try? FileManager.default.removeItem(atPath: statePath)
+        }
+
+        store.startMakiSessionMonitorIfNeeded(for: tab)
+        store.makiSessionMonitor.poll(
+            sessionId: tab.id,
+            updateId: { store.applyConversationId($0, to: tab) },
+            updateStatus: { store.applyMakiStatus($0, sessionId: tab.id) }
+        )
+        XCTAssertEqual(tab.activityState, .idle, "no status file yet is not a status")
+
+        // maki calls a session working while any background task or a
+        // mailbox backlog exists, so a quiet session reports it forever; it
+        // must not hold the dot on.
+        try "working\n".write(toFile: statePath, atomically: true, encoding: .utf8)
+        store.makiSessionMonitor.poll(
+            sessionId: tab.id,
+            updateId: { _ in },
+            updateStatus: { store.applyMakiStatus($0, sessionId: tab.id) }
+        )
+        XCTAssertEqual(tab.activityState, .idle, "working does not move the dot")
+
+        try "needs_input\n".write(toFile: statePath, atomically: true, encoding: .utf8)
+        store.makiSessionMonitor.poll(
+            sessionId: tab.id,
+            updateId: { _ in },
+            updateStatus: { store.applyMakiStatus($0, sessionId: tab.id) }
+        )
+        XCTAssertEqual(tab.activityState, .attention, "a question is what attention means")
+
+        try "nonsense\n".write(toFile: statePath, atomically: true, encoding: .utf8)
+        store.makiSessionMonitor.poll(
+            sessionId: tab.id,
+            updateId: { _ in },
+            updateStatus: { store.applyMakiStatus($0, sessionId: tab.id) }
+        )
+        XCTAssertEqual(tab.activityState, .attention, "a line the module did not write moves nothing")
+    }
+
+    /// An empty id is what a fresh `Terminal` tab reports; it must not be
+    /// written as a conversation that a restart would try to resume.
+    /// An empty report is not an id. It must not wipe the one this tab
+    /// already holds — a stray ping would otherwise drop a resume.
+    func testEmptyConversationIdLeavesTheRecordedId() {
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        let workspace = store.workspaces[0]
+        let tab = store.addTab(in: workspace)
+        store.applyConversationId(conversationId: "ChaeS2NYBF8jJtU5SYA5g", sessionId: tab.id)
+
+        store.applyConversationId(conversationId: "", sessionId: tab.id)
+
+        XCTAssertEqual(tab.conversationId, "ChaeS2NYBF8jJtU5SYA5g")
+    }
+
+    /// maki reports through the same `kooky-hook maki conversation <id>` every
+    /// other agent uses; the file is gone once the tab that owned it is.
+    func testClosingAMakiTabRemovesItsReport() throws {
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        let workspace = store.workspaces[0]
+        let tab = store.addTab(in: workspace, template: .maki)
+        let reportPath = KookyShellIntegration.makiReportPath(forSurfaceId: tab.id.uuidString)
+        try FileManager.default.createDirectory(
+            atPath: (reportPath as NSString).deletingLastPathComponent,
+            withIntermediateDirectories: true
+        )
+        try "\(tab.id.uuidString) ChamVSt5dK8K48Teg6DtW\n"
+            .write(toFile: reportPath, atomically: true, encoding: .utf8)
+
+        store.closeTab(tab, in: workspace)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reportPath))
+    }
+
+    /// A conversation id is written to the tab's own row; a shell tab that
+    /// never reported one keeps none, and is still restored as a shell.
+    func testConversationIdIsWrittenToTheTabThatReportedIt() throws {
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        let workspace = store.workspaces[0]
+        let tab = store.addTab(in: workspace, template: .maki)
+        store.applyConversationId(conversationId: "ChaeS2NYBF8jJtU5SYA5g", sessionId: tab.id)
+        XCTAssertEqual(PersistedTab(tab).conversationId, "ChaeS2NYBF8jJtU5SYA5g")
+
+        let shell = store.addTab(in: workspace)
+        XCTAssertNil(PersistedTab(shell).conversationId)
+        XCTAssertTrue(shell.agent.isShell)
+    }
+
+    /// A bare `maki` launched by hand has no `-r` on its argv, so its launch
+    /// never resumed anything. The module then reports the new session it
+    /// opens, and that is what the next restart resumes.
+    func testMakiTurnReportReplacesTheResumedId() throws {
+        let store = WorkspaceStore(
+            persistence: InMemoryPersistence(),
+            engineFactory: { TestEngine() },
+            optionsProvider: { _ in nil },
+            resumeProvider: { true },
+            noteRecentFolder: { _ in }
+        )
+        let workspace = store.workspaces[0]
+        let tab = store.addTab(in: workspace, template: .maki)
+
+        store.applyConversationId(conversationId: "ChftUtxzFm1GHyA8Y74XV", sessionId: tab.id)
+
+        XCTAssertEqual(tab.conversationId, "ChftUtxzFm1GHyA8Y74XV")
     }
 }
